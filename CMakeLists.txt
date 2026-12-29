@@ -22,3 +22,8 @@ add_test(NAME two_modules COMMAND ${Python3_EXECUTABLE} tests/recompiler/run_mod
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_test(NAME end_to_end COMMAND ${Python3_EXECUTABLE} tests/recompiler/run_e2e.py --build ${CMAKE_BINARY_DIR}/end_to_end
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+# The check for real games, on the two test modules.
+add_test(NAME game_check COMMAND ${Python3_EXECUTABLE} tests/game/run_game.py main=${CMAKE_BINARY_DIR}/two_modules/main.nso
+         renderer=${CMAKE_BINARY_DIR}/two_modules/renderer.nro --out ${CMAKE_BINARY_DIR}/game_check WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(two_modules PROPERTIES FIXTURES_SETUP test_modules)
+set_tests_properties(game_check PROPERTIES FIXTURES_REQUIRED test_modules PASS_REGULAR_EXPRESSION "[1-9][0-9]* runs equal, 0 functions differ")
