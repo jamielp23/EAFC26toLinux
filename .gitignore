@@ -1,0 +1,28 @@
+# Game files, anything extracted from them, and code generated from them never enter Git.
+/source_games/
+/extracted/
+/generated*/
+/analysis/local/
+*.nsp
+*.nsz
+*.xci
+*.xcz
+*.nca
+*.ncz
+*.nso
+*.nro
+*.nrr
+*.npdm
+*.tik
+*.cert
+*.keys
+exefs/
+romfs/
+
+# Build output
+/build*/
+__pycache__/
+*.pyc
+venv/
+.venv/
+.DS_Store
