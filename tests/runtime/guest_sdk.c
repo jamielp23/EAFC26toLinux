@@ -20,6 +20,12 @@ EXPORT volatile int sdk_ready;
 __attribute__((constructor)) static void ctor(void) { sdk_ready += 7; }
 EXPORT void __nnmusl_init_dso(u64 a, u64 b) { sdk_ready += 100; }
 
+// Stand-ins for functions that the runtime watches or replaces
+EXPORT u32 open_file(u64 *out, const char *path, int mode) __asm__("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci");
+u32 open_file(u64 *out, const char *path, int mode) { return path[0] == 'r' && mode == 1 ? (*out = 77, 0) : 0x202; }
+EXPORT u32 initialize_graphics(void *memory, u64 size) __asm__("_ZN2nv18InitializeGraphicsEPvm");
+u32 initialize_graphics(void *memory, u64 size) { return *(volatile u32 *)0; }
+
 extern void nnMain(u64 test);
 EXPORT void nn_start(u64 thread, u64 args, void (*first)(void), void (*second)(void), void (*third)(void)) __asm__("_ZN2nn4init5StartEmmPFvvES2_S2_");
 void nn_start(u64 thread, u64 args, void (*first)(void), void (*second)(void), void (*third)(void)) {

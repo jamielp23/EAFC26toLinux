@@ -1,5 +1,4 @@
 // The file system service (fsp-srv): the game's RomFS, and its saves. Command numbers and structures: switchbrew.org, "Filesystem services".
-// The RomFS image is laid out by LASRecomp's romfs_build.c.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +20,6 @@
 
 extern "C" {
 #include "ipc.h"
-#include "romfs_build.h"
 extern const uint8_t g_user_id[16];  // LASRecomp's acc.c: the one local user
 }
 
@@ -62,7 +60,7 @@ template <class T> void give(IpcResp *resp, const char *name, ServiceHandler h, 
 }
 
 // ---- RomFS
-RomfsLayout g_romfs;
+RomImage g_romfs;
 std::string g_romfs_why = "no folder was given";
 std::unique_ptr<std::atomic<int>[]> g_romfs_files;  // open files, -1: not yet
 
@@ -74,22 +72,22 @@ void read_part(uint8_t *to, uint64_t from, uint64_t size, const uint8_t *part, u
 void read_romfs(uint8_t *to, uint64_t from, uint64_t size) {
     std::memset(to, 0, size);
     read_part(to, from, size, g_romfs.header, 0, sizeof g_romfs.header);
-    read_part(to, from, size, g_romfs.tables, g_romfs.tables_off, g_romfs.tables_size);
-    const RomfsLayoutFile *first = g_romfs.files, *e = first + g_romfs.nfiles;
-    for (auto *f = std::partition_point(first, e, [&](const RomfsLayoutFile &x) { return x.start + x.size <= from; }); f != e && f->start < from + size; f++) {
+    read_part(to, from, size, g_romfs.tables.data(), g_romfs.tables_at, g_romfs.tables.size());
+    const RomImage::File *first = g_romfs.files.data(), *e = first + g_romfs.files.size();
+    for (auto *f = std::partition_point(first, e, [&](const RomImage::File &x) { return x.start + x.size <= from; }); f != e && f->start < from + size; f++) {
         std::atomic<int> &slot = g_romfs_files[f - first];
         int fd = slot;
         if (fd < 0) {
-            fd = open(f->path, O_RDONLY | O_CLOEXEC);
+            fd = open(f->path.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd < 0) FATAL("a game file cannot be opened: %s\n", strerror(errno));
-            LOG("[fs] first read of %s\n", f->path + g_romfs_why.size());
+            LOG("[fs] first read of %s\n", f->path.c_str() + g_romfs_why.size());
             int none = -1;
             if (!slot.compare_exchange_strong(none, fd)) close(fd), fd = none;
         }
         for (uint64_t at = std::max(from, f->start), end = std::min(from + size, f->start + f->size); at < end;) {
             const ssize_t n = pread(fd, to + (at - from), end - at, off_t(at - f->start));
             if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) FATAL("a game file cannot be read (%s): %s\n", n ? strerror(errno) : "it became shorter", f->path + g_romfs_why.size());
+            if (n <= 0) FATAL("a game file cannot be read (%s): %s\n", n ? strerror(errno) : "it became shorter", f->path.c_str() + g_romfs_why.size());
             at += uint64_t(n);
         }
     }
@@ -431,15 +429,22 @@ void save_list(Service *s, IpcReq *req, IpcResp *resp) {
 }  // namespace
 
 bool romfs_open(const char *folder, std::string &why) {
-    char reason[512] = "";
-    if (!romfs_layout(folder, &g_romfs, reason, sizeof reason)) {
-        g_romfs_why = why = reason;
+    try {
+        g_romfs = romfs_image(folder);
+        if (g_romfs.files.empty()) why = std::string("no files in ") + folder;
+    } catch (const std::filesystem::filesystem_error &e) {
+        why = e.what();
+    }
+    if (!why.empty()) {
+        g_romfs_why = why;
         return false;
     }
     g_romfs_why = folder;  // (from here on: the length to cut off names in the log)
-    g_romfs_files = std::make_unique<std::atomic<int>[]>(size_t(g_romfs.nfiles));
-    for (int i = 0; i < g_romfs.nfiles; i++) g_romfs_files[i] = -1;
-    LOG("[fs] RomFS: %d files, %llu bytes\n", g_romfs.nfiles, (unsigned long long)g_romfs.size);
+    g_romfs_files = std::make_unique<std::atomic<int>[]>(g_romfs.files.size());
+    for (size_t i = 0; i < g_romfs.files.size(); i++) g_romfs_files[i] = -1;
+    LOG("[fs] RomFS: %zu files, %llu bytes\n", g_romfs.files.size(), (unsigned long long)g_romfs.size);
+    const auto has = [](const char *end) { return std::any_of(g_romfs.files.begin(), g_romfs.files.end(), [&](const auto &f) { return f.path.ends_with(end); }); };
+    if (has(".nro") && !has(".nrr")) LOG("[fs] the RomFS has modules (.nro), but not the list of them (a file ending in .nrr, in the hidden folder .nrr)\n");
     return true;
 }
 

@@ -18,6 +18,7 @@ Make a folder `fc26/game` in your home folder and put three files in it, all fro
 
 The rest of the ExeFS may be there too. The check needs no other RomFS files. Starting the game (section 5) needs all of them, about 38 GB:
 put the whole RomFS in `fc26/romfs`, next to `fc26/game`, with its folders as they are. It must belong to the same version.
+One of them, `.nrr`, begins with a dot, so file managers hide it: check that it came along (`ls -A fc26/romfs`).
 
 ## 2. Container
 

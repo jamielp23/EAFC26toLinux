@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <mutex>
+#include <set>
 
 #include "../services/files.hpp"
 #include "core.hpp"
@@ -60,7 +62,30 @@ void watch_init_dso(Cpu *c) {
     rt_dispatch(c);
 }
 
+// The SDK looks for files of the RomFS by itself, in tables that it has read: a file that is not there leaves no trace in the messages.
+template <int kWhat> void watch_open(Cpu *c) {  // (handle *out, const char *path, int mode)
+    static const uint64_t real = g_loader.find(kWhat ? "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci" : "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci");
+    if (!real) FATAL("no module has nn::fs::OpenFile or OpenDirectory\n");
+    const std::string path = reinterpret_cast<const char *>(c->x[1]);
+    guest_call(c, real);
+    const auto result = uint32_t(c->x[0]);
+    if (!result) return;
+    static std::mutex lock;
+    static std::set<std::string> seen;
+    std::lock_guard l(lock);
+    if (seen.size() < 300 && seen.insert(path).second)
+        LOG("[fs] the game cannot open %s%s: %u-%04u\n", kWhat ? "the folder " : "", path.c_str(), 2000 + (result & 0x1FF), result >> 9 & 0x1FFF);
+}
+
+void nothing(Cpu *c) { c->x[0] = 0; }
+
 uint64_t host_symbol(std::string_view s) {
+    if (s == "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci") return host_function(s, watch_open<0>);
+    if (s == "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci") return host_function(s, watch_open<1>);
+    // The console's graphics driver is not there: the host replaces NVN, which is above it (as LASRecomp does).
+    for (std::string_view n : {"_ZN2nv18InitializeGraphicsEPvm", "_ZN2nv16FinalizeGraphicsEv", "_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
+                               "_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_"})
+        if (s == n) return host_function(s, nothing);
     if (s == "__nnmusl_init_dso") return host_function(s, watch_init_dso);
     // The original would do the wrong thing without a word: better to stop there.
     for (std::string_view n : {"longjmp", "_longjmp", "siglongjmp", "nvnBootstrapLoader"})

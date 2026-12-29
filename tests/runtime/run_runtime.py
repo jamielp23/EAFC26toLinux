@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from random import Random
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -50,7 +51,8 @@ def main():
         with open(so, 'rb') as f:
             return f.read()
     romfs, saves = os.path.join(build, 'romfs'), os.path.join(build, 'saves')
-    os.makedirs(os.path.join(romfs, 'some', 'folder'), exist_ok=True)
+    for folder in ('some/folder', '.nrr'):
+        os.makedirs(os.path.join(romfs, folder), exist_ok=True)
     for name, source in MODULES:
         so = os.path.join(build, name + '.so')
         elf = compile_guest(so, source, [])
@@ -65,7 +67,8 @@ def main():
         if name == 'plugin':
             with open(os.path.join(romfs, 'some', 'plugin.nro'), 'wb') as f:
                 f.write(to_nro(nso))
-    for path, data in (('some/folder/numbers.bin', bytes((i * 7 >> 3) & 255 for i in range(100001))), ('.hidden', b'x'), ('a', b'')):
+    for path, data in (('some/folder/numbers.bin', bytes((i * 7 >> 3) & 255 for i in range(100001))), ('.hidden', b'x'), ('a', b''),
+                       ('.nrr/list.nrr', b'NRR'), ('.DS_Store', b'junk'), ('some/._a', b'junk')):
         with open(os.path.join(romfs, path), 'wb') as f:
             f.write(data)
     shutil.rmtree(saves, ignore_errors=True)
@@ -82,6 +85,28 @@ def main():
     files = [p for _n, p in modules]
     bad, numbers = 0, []
 
+    # Our RomFS image against LASRecomp's, for trees of all shapes without names that begin with a dot
+    compare = os.path.join(build, 'romfs_compare')
+    subprocess.run(['clang', '-w', '-O2', '-D_GNU_SOURCE', '-I', runtime_build.LAS, '-c', os.path.join(runtime_build.LAS, 'romfs_build.c'), '-o', compare + '.o'], check=True)
+    subprocess.run(['clang++', '-std=c++20', '-O2', '-I', runtime_build.LAS, os.path.join(HERE, 'romfs_compare.cpp'), os.path.join(ROOT, 'runtime', 'services', 'romfs_image.cpp'),
+                    compare + '.o', '-o', compare], check=True)
+    random, trees = Random(26), os.path.join(build, 'trees')
+    shutil.rmtree(trees, ignore_errors=True)
+    for count in (1, 2, 3, 18, 19, 40, 306, 1000):
+        tree = os.path.join(trees, str(count))
+        folders = [tree] + [os.path.join(tree, *(random.choice(('NX', 'ui', 'a b', 'Superbundle', 'x' * 40, 'é')) + str(random.randrange(4)) for _ in range(random.randrange(1, 5))))
+                            for _ in range(count // 4)]
+        for f in folders:
+            os.makedirs(f, exist_ok=True)
+        for i in range(count):
+            with open(os.path.join(random.choice(folders), random.choice('aAzZ_é') + 'n' * random.randrange(9) + f'{i}.toc'), 'wb') as f:
+                f.write(bytes(random.randrange(70)))
+        r = subprocess.run([compare, tree], capture_output=True, text=True)
+        if r.returncode or not r.stdout.startswith(f'{count} files'):
+            bad += 1
+            print(f'FAILED: RomFS image of {count} files: {r.stdout}{r.stderr}')
+    print('RomFS images compared with LASRecomp\'s: 8')
+
     def run(what, options, code, *patterns, times=1):
         nonlocal bad
         for i in range(times):
@@ -94,7 +119,7 @@ def main():
                 return
         print(f'ok: {what}' + (f', {times} times' if times > 1 else ''))
         return r
-    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'command 8 failed for a path that cannot be used: 2002-6002\n', times=20)
+    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n', times=20)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
         order = re.findall(r'\[start\] (nn::init::Start calls its function \d|initialising \w+|__nnmusl_init_dso)', r.stderr)

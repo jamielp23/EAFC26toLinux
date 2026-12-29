@@ -298,7 +298,13 @@ extern u32 ro_size(u64 *, const void *) __asm__("_ZN2nn2ro13GetBufferSizeEPmPKv"
 extern u32 ro_load(Module *, const void *, void *, u64, int) __asm__("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi");
 extern u32 ro_symbol(u64 *, const Module *, const char *) __asm__("_ZN2nn2ro18LookupModuleSymbolEPmPKNS0_6ModuleEPKc");
 
+extern u32 open_file(u64 *, const char *, int) __asm__("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci");
+extern u32 initialize_graphics(void *, u64) __asm__("_ZN2nv18InitializeGraphicsEPvm");
+
 static void game_files(void) {
+    u64 opened = 0;
+    CHECK(!open_file(&opened, "rom:/there", 1) && opened == 77 && open_file(&opened, "missing:/file", 1) == 0x202 && open_file(&opened, "missing:/file", 1) == 0x202);
+    initialize_graphics(0, 0);
     const u32 fs = file_service();
     CHECK(!call(fs, 200, 0, 0, NONE));
     rom = out_handle;
@@ -307,8 +313,9 @@ static void game_files(void) {
     CHECK(!rom_read(rom_table, 0, sizeof rom_table) && rom_table[0] == 0x50 && rom_table[7] + rom_table[8] == whole && rom_table[8] <= sizeof rom_names);
     CHECK(!rom_read(rom_names, rom_table[7], rom_table[8]));
     CHECK(rom_read(module, whole - 4, 8) == (2 | 3005 << 9));  // past the end
-    u64 size, at = rom_find("numbers.bin", &size);
-    CHECK(at && size == 100001 && !rom_find(".hidden", &size));
+    u64 other, size, at = rom_find("numbers.bin", &size);
+    CHECK(at && size == 100001 && rom_find(".hidden", &other) && other == 1 && rom_find("list.nrr", &other) && other == 3);
+    CHECK(!rom_find(".DS_Store", &other) && !rom_find("._a", &other));
     static u8 part[70000];
     CHECK(!rom_read(part, at + 31234, size - 31234));
     int same = 1;
