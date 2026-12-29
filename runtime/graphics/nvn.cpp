@@ -122,6 +122,64 @@ constexpr struct { const char *name; HostFn fn; } kViews[] = {
     {"Compare", [](Cpu *c) { c->x[0] = !std::memcmp(&view(c), reinterpret_cast<void *>(c->x[1]), sizeof(PackedView)); }},
 };
 
+// ---- virtual memory pools: a range of addresses to which the program gives memory of other pools, piece by piece. LASRecomp's game has none.
+constexpr uint32_t kVirtual = 0x200;
+std::map<uint64_t, NvnPool *> g_pools;  // by the program's object; g_lock
+unsigned g_virtual_pools, g_mapped, g_unmapped;
+
+void pool_begins(Cpu *c) {
+    static const HostFn original = theirs("nvnMemoryPoolInitialize");
+    const uint64_t pool = c->x[0];
+    original(c);
+    NvnPool *p = HOST(NvnPool, pool);
+    if (p->flags & kVirtual || !p->storage) {
+        p->storage = memory_reserve(p->size);
+        LOG("[nvn] memory pool without memory: %llu KB, flags %#x, at %llx\n", (unsigned long long)p->size >> 10, p->flags, (unsigned long long)p->storage);
+        p->flags |= kVirtual;
+        g_virtual_pools++;
+    }
+    std::lock_guard l(g_lock);
+    g_pools[pool] = p;
+}
+void pool_ends(Cpu *c) {
+    static const HostFn original = theirs("nvnMemoryPoolFinalize");
+    {
+        std::lock_guard l(g_lock);
+        g_pools.erase(c->x[0]);
+        const NvnPool *p = HOST(NvnPool, c->x[0]);
+        if (p && p->flags & kVirtual) memory_release(p->storage, p->size);
+    }
+    original(c);
+}
+void pool_map(Cpu *c) {  // (the processor has no access to a virtual pool)
+    const NvnPool *p = HOST(NvnPool, c->x[0]);
+    c->x[0] = p->flags & kVirtual ? 0 : p->storage;
+}
+// (pool, how many, requests). The layout of a request is assumed: nothing public that is at hand describes it. So everything is checked.
+struct Mapping { uint64_t pool, from, to, size; uint32_t storage_class, padding; };
+void pool_map_virtual(Cpu *c) {
+    const auto *m = reinterpret_cast<const Mapping *>(c->x[2]);
+    std::lock_guard l(g_lock);
+    const NvnPool *p = HOST(NvnPool, c->x[0]);
+    for (int i = 0, n = int(c->x[1]); i < n; i++) {
+        static int shown;
+        const auto show = [&](const char *what) {
+            LOG("[nvn] %s %llx: pool %llx, %llx -> %llx, %llx bytes, class %x\n", what, (unsigned long long)c->x[0], (unsigned long long)m[i].pool, (unsigned long long)m[i].from,
+                (unsigned long long)m[i].to, (unsigned long long)m[i].size, m[i].storage_class);
+        };
+        if (shown++ < 4) show("virtual memory");
+        const auto from = g_pools.find(m[i].pool);
+        const auto fits = [&](const NvnPool *q, uint64_t at) { return m[i].size <= q->size && at <= q->size - m[i].size; };
+        if (!(p->flags & kVirtual) || !fits(p, m[i].to) || (m[i].pool && (from == g_pools.end() || !fits(from->second, m[i].from))) ||
+            !memory_alias(p->storage + m[i].to, m[i].pool ? from->second->storage + m[i].from : 0, m[i].size)) {
+            show("virtual memory that does not fit");
+            FATAL("a request for virtual graphics memory that the runtime does not understand\n");
+        }
+        (m[i].pool ? g_mapped : g_unmapped)++;
+    }
+    c->x[0] = 1;
+}
+
 uint64_t nvn_function(std::string_view name) {
     HostFn fn = theirs(name);
     if (name.starts_with("nvnTextureView")) {
@@ -131,6 +189,10 @@ uint64_t nvn_function(std::string_view name) {
     }
     for (size_t i = 0; i < std::size(kAdded); i++)
         if (name == kAdded[i].name) fn = kThen[i];
+    if (name == "nvnMemoryPoolInitialize") fn = pool_begins;
+    if (name == "nvnMemoryPoolFinalize") fn = pool_ends;
+    if (name == "nvnMemoryPoolMap") fn = pool_map;
+    if (name == "nvnMemoryPoolMapVirtual") fn = pool_map_virtual;
     if (name == "nvnBootstrapLoader") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[0])); };
     if (name == "nvnDeviceGetProcAddress") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[1])); };
     std::lock_guard l(g_lock);
@@ -169,6 +231,7 @@ void run_list(uint64_t at, int depth) {
             std::memcpy(reinterpret_cast<void *>(x[0] + x[2]), r->extra, x[3]);
             break;
         case CMD_COPY_BUFFER_TO_BUFFER:  // (from, to, bytes, flags)
+            if (x[2] && (x[0] < 0x1000 || x[1] < 0x1000)) FATAL("a command copies %#llx bytes from %#llx to %#llx\n", (unsigned long long)x[2], (unsigned long long)x[0], (unsigned long long)x[1]);
             std::memmove(reinterpret_cast<void *>(x[1]), reinterpret_cast<const void *>(x[0]), x[2]);
             break;
         case CMD_CLEAR_BUFFER:  // (buffer, bytes, value)
@@ -233,6 +296,7 @@ void graphics_report() {
     LOG("[nvn] %llu command lists run, %llu frames shown (nothing is drawn yet)", (unsigned long long)g_lists.load(), (unsigned long long)frames);
     if (frames > 1) LOG(", %.1f frames a second", double(frames - 1) * 1e9 / double(g_last_frame - g_first_frame));
     LOG("\n");
+    if (g_virtual_pools) LOG("[nvn] %u virtual memory pools, %u pieces given memory, %u without memory again\n", g_virtual_pools, g_mapped, g_unmapped);
     static const char *const names[CMD_COUNT] = {
         "end", "jump", "call", "program", "blend", "channel mask", "colour", "depth stencil", "multisample", "polygon", "vertex attributes", "vertex streams", "vertex buffers",
         "uniform buffers", "storage buffers", "textures", "images", "texture pool", "sampler pool", "render targets", "viewports", "scissors", "depth ranges", "blend colour", "stencil",

@@ -590,6 +590,32 @@ static void graphics(void) {
         CHECK(NVN(ProgramSetShaders, &program[2], 1, data) == 1);
     }
 
+    {   // Virtual memory: a pool without memory, to which two pieces of another pool are given in turn
+        static Object far, buffer, close;
+        const u64 near = info(2) + 0x4000000;
+        CHECK(!svc_map_physical(near, 0x40000, 0, 0, 0, 0, 0));
+        NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetStorage, &builder, near, 0x40000ull);
+        CHECK(NVN(MemoryPoolInitialize, &close, &builder) == 1);
+        struct { u64 pool, from, to, size; u32 kind, padding; } give[2] = {{(u64)&close, 0x30000, 0x100000, 0x10000}, {(u64)&close, 0x20000, 0x110000, 0x10000}};
+        NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetFlags, &builder, 0x221);
+        NVN(MemoryPoolBuilderSetStorage, &builder, 0ull, 0x40000000ull);
+        CHECK(NVN(MemoryPoolInitialize, &far, &builder) == 1 && !NVN(MemoryPoolMap, &far) && NVN(MemoryPoolGetSize, &far) == 0x40000000);
+        NVN(BufferBuilderSetDevice, &builder, &device), NVN(BufferBuilderSetDefaults, &builder), NVN(BufferBuilderSetStorage, &builder, &far, 0x100000ull, 0x20000ull);
+        CHECK(NVN(BufferInitialize, &buffer, &builder) == 1);
+        volatile u32 *const there = (u32 *)NVN(BufferGetAddress, &buffer), *const here = (u32 *)(near + 0x30000);
+        CHECK(there && !there[0]);  // (nothing there yet)
+        here[5] = 55, *(u32 *)(near + 0x20000 + 4) = 66;
+        CHECK(NVN(MemoryPoolMapVirtual, &far, 2, give) == 1);
+        CHECK(there[5] == 55 && there[0x10000 / 4 + 1] == 66);
+        there[6] = 77;
+        CHECK(here[6] == 77);  // one memory, two addresses
+        give[0].pool = 0;
+        CHECK(NVN(MemoryPoolMapVirtual, &far, 1, give) == 1 && !there[5] && there[0x10000 / 4 + 1] == 66 && here[5] == 55);
+        NVN(MemoryPoolFinalize, &far);
+        CHECK(!svc_unmap_physical(near, 0x40000, 0, 0, 0, 0, 0) && !svc_map_physical(near, 0x40000, 0, 0, 0, 0, 0) && !here[5]);  // given back: zero again
+        CHECK(!svc_unmap_physical(near, 0x40000, 0, 0, 0, 0, 0));
+    }
+
     // Texture views: FC 26 has no more than 16 bytes for one
     static Object pictures_pool;
     struct { u64 view[2], behind[4]; } small = {{0, 0}, {11, 12, 13, 14}};
@@ -691,6 +717,13 @@ EXPORT void nnMain(u64 test) {
     print("guest failures: ", failures);
     if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
+    if (test == 12) {
+        static Object builder, far;
+        NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetStorage, &builder, 0ull, 0x100000ull);
+        NVN(MemoryPoolInitialize, &far, &builder);
+        const u64 give[5] = {0x1234, 0, 0, 0x10000, 0};
+        NVN(MemoryPoolMapVirtual, &far, 1, give);
+    }
     if (test == 11) NVN(MultisampleStateSetDefaults, (u8 *)__builtin_frame_address(0) - 8);  // an object that is smaller than the runtime thinks
     if (test == 9 || test == 10) {  // a crash in the runtime itself, and one in the C library that it calls
         static u64 texture[64], behind[1024];

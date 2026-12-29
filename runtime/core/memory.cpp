@@ -1,5 +1,7 @@
 // Memory system calls on ranges: a map of what is mapped, and the host's page protection kept in step with it.
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <map>
 #include <mutex>
@@ -24,6 +26,9 @@ struct Range { uint64_t end; uint32_t type, attribute, perm; };
 std::map<uint64_t, Range> g_ranges;  // by start; no overlap; what is missing is free
 std::mutex g_lock;
 uint64_t g_heap;
+// All of it is one file without a name, so that the graphics can see the same memory at a second address (memory_alias).
+int g_file = -1;
+int64_t file_offset(uint64_t a) { return int64_t(a - kAlias < kAliasSize ? a - kAlias : kAliasSize + (a - GUEST_LO)); }
 
 uint8_t *host(uint64_t a) { return reinterpret_cast<uint8_t *>(a); }
 bool aligned(uint64_t a, uint64_t n) { return !((a | n) & (kPage - 1)); }
@@ -70,7 +75,7 @@ void unmap(uint64_t a, uint64_t n) {
     if (!n) return;
     map(a, n, kFree, 0);
     g_ranges.erase(a);
-    madvise(host(a), n, MADV_DONTNEED);
+    if (fallocate(g_file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, file_offset(a), int64_t(n))) FATAL("cannot give back guest memory at %llx\n", (unsigned long long)a);
     protect(a, n, 0);
 }
 
@@ -198,6 +203,28 @@ uint64_t memory_after(uint64_t a) {
     return end - a;
 }
 
+// Addresses for the graphics processor alone, without memory: reads give zero, and what is written there is of no use to anyone.
+uint64_t memory_reserve(uint64_t n) {
+    static uint64_t next = 0x2000000000;  // (behind the alias region; the console's graphics addresses have 40 bits)
+    std::lock_guard l(g_lock);
+    const uint64_t at = next;
+    n = (n + 0xFFFF) & ~0xFFFFull;
+    if (n > 0x7000000000 - at) FATAL("no addresses left for virtual graphics memory (%llu bytes)\n", (unsigned long long)n);
+    if (mmap(host(at), n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0) != host(at))
+        FATAL("the address range at %llx is taken\n", (unsigned long long)at);
+    next = at + n;
+    return at;
+}
+void memory_release(uint64_t at, uint64_t n) { munmap(host(at), (n + 0xFFFF) & ~0xFFFFull); }
+
+// Makes the guest memory at `from` visible at `to` as well, in a reserved range. Without `from`, `to` has no memory again.
+bool memory_alias(uint64_t to, uint64_t from, uint64_t n) {
+    if (!aligned(to | from, n)) return false;
+    if (!from) return mmap(host(to), n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == host(to);
+    if (memory_after(from) < n || !(inside(from, n, kAlias, kAliasSize) || inside(from, n, HEAP_BASE, HEAP_MAX))) return false;
+    return mmap(host(to), n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, g_file, file_offset(from)) == host(to);
+}
+
 void memory_init() {
     // The whole window, around the modules, which are there already.
     std::vector<std::pair<uint64_t, uint64_t>> parts{{kAlias, kAliasSize}};
@@ -209,8 +236,10 @@ void memory_init() {
         from = std::max(from, end);
     }
     parts.push_back({from, GUEST_HI - from});
+    g_file = memfd_create("guest memory", MFD_CLOEXEC);
+    if (g_file < 0 || ftruncate(g_file, int64_t(kAliasSize + GUEST_SIZE))) FATAL("no memory for the guest\n");
     for (auto [at, size] : parts) {
-        void *p = mmap(host(at), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        void *p = mmap(host(at), size, PROT_NONE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED_NOREPLACE, g_file, file_offset(at));
         if (p != host(at)) FATAL("the guest's address range at %llx is taken\n", (unsigned long long)at);
     }
     map(HLE_BASE, HLE_SIZE, kInaccessible, 0), map(HLE_HEAP, HLE_HEAP_SIZE, kInaccessible, 0);

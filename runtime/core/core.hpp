@@ -23,6 +23,9 @@ namespace nx {
 void memory_init();
 bool memory_svc(Cpu *c, uint32_t number);  // false: not a memory call
 uint64_t memory_after(uint64_t addr);  // how many bytes from there on are mapped
+uint64_t memory_reserve(uint64_t size);                          // addresses without memory, for virtual graphics memory
+void memory_release(uint64_t addr, uint64_t size);
+bool memory_alias(uint64_t to, uint64_t from, uint64_t size);    // the same guest memory at a second address; from = 0: none again
 void memory_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm);
 struct ProcessInfo {
     uint64_t title_id = 0, system_resource = 0, stack = 0x100000;
