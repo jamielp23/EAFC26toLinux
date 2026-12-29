@@ -68,7 +68,7 @@ Of its 768 imports, 9 are not in `sdk`. All 9 are NVN function pointers, so they
 | Memory | `AllocateMemoryPages`, `AllocateAddressRegion` | Engine-managed memory over a large address range |
 | Input | Pads, touch, gestures, vibration | |
 | Storage | Saves, add-on content, cache storage, temporary storage | Cache and temporary storage are not in LASRecomp |
-| Online | `nn::socket`, `nn::nifm`, `nn::account`, `nn::friends`, `nn::ec`, `nn::web`; 1,414 mentions of Blaze, EA's online service | Heavy. Must be able to say "no connection" everywhere |
+| Online | `nn::socket`, `nn::nifm`, `nn::account`, `nn::friends`, `nn::ec`, `nn::web`; 1,414 mentions of Blaze, EA's online service | Heavy. Must be able to say "no connection" everywhere. Kick-Off works offline on the owner's Switch |
 
 The process may open 49 services. 36 of those are not in LASRecomp, but permission is not use: many are never opened,
 and some, such as `vi:u` and `nvdrv`, LASRecomp replaces one level higher.
@@ -101,14 +101,13 @@ The Link's Awakening column comes from LASRecomp's source, not from the game's f
 
 ## Still open, and what answers it
 
-A second run of the improved `exefs_report.py` answers all but the last two:
+A second run of the improved `exefs_report.py` answers all but the last:
 
 1. ARMv8.1+ instructions anywhere in `main`.
 2. How many functions can be found, and what the indirect branches are.
 3. Which NVN functions the renderer really calls, and which of them LASRecomp lacks.
 4. Whether the `.nrs` still has symbols.
-5. Whether Kick-Off works without a connection. Try it on the Switch in flight mode.
-6. Shader stages in use. Needs the renderer running, or a study of the Frostbite data.
+5. Shader stages in use. Needs the renderer running, or a study of the Frostbite data.
 
 ```bash
 python3 tools/analysis/exefs_report.py <fc26>/exefs --romfs <fc26>/romfs --json fc26-exefs-2.json

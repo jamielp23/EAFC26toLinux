@@ -7,7 +7,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 1a | LASRecomp studied | Architecture report | **Done** |
 | 1b | Method tested without the game | End-to-end test equal to the emulated CPU; scaling measured | **Done** (28 of 28) |
 | 1c | Game files analysed | ExeFS reports exist for both games, and a RomFS report for FC 26 | FC 26: first run **done**, second run needed for the renderer and the rest of `main`. Link's Awakening: not run |
-| 1d | Decision | Gates G1 to G6 in the [feasibility report](FC26_FEASIBILITY_REPORT.md) each marked go, rethink or stop | G2, G4 go; G3, G5 manageable; G1 nearly; **G6 unknown** |
+| 1d | Decision | Gates G1 to G6 in the [feasibility report](FC26_FEASIBILITY_REPORT.md) each marked go, rethink or stop | G2, G4, G6 go; G3, G5 manageable; **G1 waits for the second scan** |
 | 2 | Recompiler | `main`, `sdk` and the renderer generate and compile, using at most 12 GB of RAM; no unsupported instruction in reachable code; at least 95% of jump tables resolved; differential test over 10,000 instructions sampled from the game, 0 failures | Started: test harness and function finder exist |
 | 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | |
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | |

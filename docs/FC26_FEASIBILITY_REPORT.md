@@ -4,14 +4,14 @@
 
 ## Verdict
 
-**Conditional go: nothing read from the game so far rules it out, and two checks remain.** This is not a statement that the game
+**Conditional go: nothing read from the game so far rules it out, and one check remains.** This is not a statement that the game
 will run. It means the method fits this executable, and that the known obstacles are engineering work, much of it large.
 
 - **In favour:** it uses Nintendo's SDK by name, generates no code at run time, imports no C++ exceptions, keeps rendering in one
   small module and mixes its own audio.
 - **Against:** 8 times the code of Link's Awakening, almost no function descriptions, a Frostbite renderer whose
   demands are not known yet, and deep online integration.
-- **Remaining checks:** the second scan of the executable (G1, G5), and whether Kick-Off starts without a connection (G6).
+- **Remaining check:** the second scan of the executable (G1, G5).
 - **Shown to work here:** LASRecomp's recompiler gives results identical to an emulated Cortex-A57 on x86-64.
 - **Not shown:** that FC 26's modules load, that its shaders translate, that it starts, or how fast it would run.
 
@@ -115,8 +115,8 @@ Details and evidence: [FC26_EXECUTABLE_ANALYSIS.md](FC26_EXECUTABLE_ANALYSIS.md)
    LASRecomp's 515 NVN functions do nothing, geometry and tessellation shaders are not built, and its ahead-of-time shader
    list relies on Nintendo's shader container, which FC 26 does not use. Stutter from shaders first seen in play is likely.
 2. **Finding every function.** See measurement 4. An unknown target of an indirect branch stops the program.
-3. **Online checks.** If the game will not reach a menu without EA's servers, offline modes cannot be reached. Working around
-   authentication is outside this project.
+3. **Online features.** Kick-Off works offline on the Switch, so the target is that and other offline modes. The runtime must report
+   "no connection" the way the console does. Online modes, and working around authentication, are outside this project.
 4. **SDK breadth.** Sockets, friends, shop, web pages, cache storage, hardware Opus and more, all absent from LASRecomp. Each needs an
    honest "not available" or a real implementation.
 5. **Build size.** See measurement 3.
@@ -135,9 +135,9 @@ C++ exceptions were on this list before the files were read. They are off it: `m
 | G3. Modules | **Rethink: manageable** | One module in the RomFS. Recompile it in advance and replace `nn::ro` |
 | G4. SDK linked dynamically | **Go** | 768 imports by name |
 | G5. Code can be read | **Rethink: manageable** | Readable, but 0.3% of `main` is described |
-| G6. Offline modes | **Unknown** | Needs a try on the Switch in flight mode |
+| G6. Offline modes | **Go** | Kick-Off works offline on the owner's Switch, as they reported on 29 December 2026. Other modes not checked |
 
-"Stop" would still be: G1 finding newer CPU instructions throughout `main`, or G6 finding that nothing starts offline.
+"Stop" would still be: G1 finding newer CPU instructions throughout `main`.
 
 ## The design
 
@@ -151,5 +151,5 @@ Fork LASRecomp's design rather than start over:
 4. **Remove:** patches, randomizer, weather, recolouring and UI. These are the parts tied to Link's Awakening.
 5. **Add an intermediate representation only for speed**, after a correct baseline exists to compare with.
 
-**Recommendation:** run the second scan and the flight mode check. If neither says "Stop", start milestone 2 with the loader and
+**Recommendation:** run the second scan. If it does not say "Stop", start milestone 2 with the loader and
 function discovery, which can be tested without running the game.
