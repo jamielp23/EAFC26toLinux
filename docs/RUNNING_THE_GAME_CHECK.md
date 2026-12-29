@@ -69,7 +69,8 @@ After the check above has compiled everything:
 
 This starts the translated game for at most a minute. No window opens: it is expected to stop early, and the result says where.
 The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions, services and game files,
-addresses, counts, and what the game itself prints. Game files are only read. Saves go to `generated/game/saves`.
+addresses, counts, and what the game itself prints. After a crash it also names the operation
+that crashed and where its address came from: `[place]` lines near the top, at most eight single operations of the game's code. Game files are only read. Saves go to `generated/game/saves`.
 
 The game's shaders are translated on the way, to `generated/game/shaders`, and checked if `glslang-tools` and `spirv-tools` are installed
 (only the counts and the compiler's messages reach the report). **Do not share that folder.** Nothing is drawn yet.

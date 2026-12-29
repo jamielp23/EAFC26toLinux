@@ -622,7 +622,6 @@ static void graphics(void) {
     NVN(TextureBuilderSetSize2D, &builder, 64, 64), NVN(TextureBuilderSetFormat, &builder, 0x25), NVN(TextureBuilderSetStorage, &builder, &pool, 0x20000ull);
     CHECK(NVN(TextureBuilderGetStorageSize, &builder) == 64 * 64 * 4);
     for (int i = 0; i < 2; i++) CHECK(NVN(TextureInitialize, &texture[i], &builder) == 1);
-    NVN(TextureSetDebugLabel, &texture[0], 2ull);  // as FC 26 does it
     const u64 pictures[2] = {(u64)&texture[0], (u64)&texture[1]};
     NVN(WindowBuilderSetDevice, &builder, &device), NVN(WindowBuilderSetDefaults, &builder), NVN(WindowBuilderSetNativeWindow, &builder, layer.space[1]);
     NVN(WindowBuilderSetTextures, &builder, 2, pictures);
@@ -663,6 +662,16 @@ EXPORT void nnMain(u64 test) {
     print("guest failures: ", failures);
     if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
+    if (test == 9 || test == 10) {  // a crash in the runtime itself, and one in the C library that it calls
+        static u64 texture[64], behind[1024];
+        texture[0] = test == 9 ? 1 : (u64)behind;
+        test == 9 ? NVN(TextureGetWidth, texture) : NVN(TextureSetDebugLabel, texture, 2ull);
+    }
+    if (test == 8) {  // a null pointer from memory, as the crash report should tell
+        static struct Outer { u64 other; volatile unsigned short *volatile inner; } outer;
+        static struct Outer *volatile way = &outer;
+        checks += way->inner[1];
+    }
     if (test == 3) {
         CHECK(!svc_event(0, 0, 0, 0, 0, 0, o));
         u32 r = (u32)o[1];

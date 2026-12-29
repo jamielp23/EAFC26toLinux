@@ -94,6 +94,7 @@ std::string demangled(std::string_view s) {
     return out;
 }
 
+thread_local uint64_t t_fault;  // where this thread crashed
 std::atomic<int> g_ending{0};
 char g_reason[1024];
 
@@ -102,6 +103,7 @@ void on_fault(int sig, siginfo_t *info, void *context) {
     // Translated functions keep the guest's registers in memory, so the host address is the best hint to the place.
     rt_fatal_msg("%s at address %llx, host code %llx\n", sig == SIGSEGV || sig == SIGBUS ? "memory fault" : "crash",
                  (unsigned long long)(uintptr_t)info->si_addr, (unsigned long long)u->uc_mcontext.gregs[REG_RIP]);
+    t_fault = u->uc_mcontext.gregs[REG_RIP];
     rt_fatal_trace();
 }
 
@@ -187,6 +189,7 @@ void stop(int status) {
 using namespace nx;
 
 extern "C" {
+extern const char __executable_start;
 volatile int g_fnprof;
 void fnprof_hit(uint64_t, uint64_t, uint64_t) {}
 int rt_hook(Cpu *, uint64_t) { return 0; }
@@ -286,6 +289,16 @@ uint64_t loader_find_symbol(const char *name) { return g_loader.find(name); }
 void plat_print_backtrace(void) {
     void *frames[64];
     const int n = backtrace(frames, 64);
+    // The runtime's own functions between the crash and the game: tests/game/find_fault.py turns these offsets into names and lines.
+    const auto base = reinterpret_cast<uint64_t>(&__executable_start);
+    int first = 0;
+    while (t_fault && first < n && reinterpret_cast<uint64_t>(frames[first]) != t_fault) first++;
+    for (int i = first; t_fault && i < n && i < first + 12; i++) {
+        const auto at = reinterpret_cast<uint64_t>(frames[i]);
+        LOG("[fatal]   place %#llx\n", (unsigned long long)(at - base - (i > first)));
+        if (!host_place(at).empty()) break;
+    }
+    if (t_fault && first == n) LOG("[fatal]   place %#llx\n", (unsigned long long)(t_fault - base));
     std::string last;
     for (int i = 0, shown = 0; i < n && shown < 30; i++) {
         std::string s = host_place(reinterpret_cast<uint64_t>(frames[i]));

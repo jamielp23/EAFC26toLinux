@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support')]
 import check_shaders  # noqa: E402
+import find_fault  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
 
@@ -72,10 +73,13 @@ def main():
     with open(log, encoding='utf-8', errors='replace') as f:
         lines = f.read().splitlines()
     shaders = check_shaders.summary(os.path.join(out, 'shaders'))
+    if any(x.startswith('[fatal]   place ') for x in lines):
+        run_game.say('  It crashed: looking for the place (this can take a minute)')
+    fault = find_fault.summary(lines, program, out)
     kept = lines if len(lines) <= FIRST + LAST else lines[:FIRST] + [f'... {len(lines) - FIRST - LAST} lines left out ...'] + lines[-LAST:]
     report = os.path.join(out, 'start-report.txt')
     with open(report, 'w', encoding='utf-8') as f:
-        f.write('\n'.join([f'The program {ended}; {len(lines)} lines', *shaders, *(x[:600] for x in kept)]) + '\n')
+        f.write('\n'.join([f'The program {ended}; {len(lines)} lines', *shaders, *fault, *(x[:600] for x in kept)]) + '\n')
     end = [x for x in lines if x.startswith(('[end]', '[fatal] '))]
     run_game.say('  ' + (end[-1] if end else f'the program {ended} without a message'))
     run_game.say(f'Finished. The report: {report}')

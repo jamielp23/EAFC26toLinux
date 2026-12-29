@@ -92,8 +92,6 @@ uint64_t nvn_function(std::string_view name) {
     HostFn fn = theirs(name);
     for (size_t i = 0; i < std::size(kAdded); i++)
         if (name == kAdded[i].name) fn = kThen[i];
-    // Only a debugger would show a label. LASRecomp reads it here, but FC 26 passes something that is no text (the number 2 was seen).
-    if (name == "nvnTextureSetDebugLabel") fn = [](Cpu *) {};
     if (name == "nvnBootstrapLoader") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[0])); };
     if (name == "nvnDeviceGetProcAddress") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[1])); };
     std::lock_guard l(g_lock);

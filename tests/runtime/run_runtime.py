@@ -19,7 +19,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(ROOT, 'tests', 'support'), os.path.join(ROOT, 'tests', 'game'), os.path.join(ROOT, 'recompiler')]
 import check_shaders  # noqa: E402
+import find_fault  # noqa: E402
 import generate  # noqa: E402
+import run_game  # noqa: E402
 import runtime_build  # noqa: E402
 from elf2nso import convert, to_nro  # noqa: E402
 
@@ -79,7 +81,7 @@ def main():
     objects = [os.path.join(build, f + '.o') for f in c]
     inc = [x for d in runtime_build.INCLUDE for x in ('-I', d)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        list(pool.map(lambda p: subprocess.run(['clang', '-O1', '-fno-strict-aliasing', '-w', '-march=x86-64-v3', *inc, '-c', os.path.join(code, p[0]), '-o', p[1]],
+        list(pool.map(lambda p: subprocess.run(['clang', *run_game.CFLAGS, *inc, '-c', os.path.join(code, p[0]), '-o', p[1]],
                                                check=True), zip(c, objects)))
     program = os.path.join(build, 'program')
     runtime_build.link(objects + runtime_build.build(os.path.join(build, 'host')), program)
@@ -153,6 +155,15 @@ def main():
     run('thread-local variables without their description', ['--test=6'], 3, r'\[end\] thread-local variable of plugin used')
     run('a function the runtime lacks', ['--test=1'], 3, r'called nvnNotThere\(1, .*\) from main\+0x\w+ \(nnMain', r'\[end\] the game needs nvnNotThere', r'called from main\+0x\w+ \(nnMain')
     run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
+    for what, option, wanted in (('the place of a crash in the game', '--test=8', ['in the game, f_[0-9a-f]+', r'crashed: .*ea = x\[(\d+)\] \+ 0x2; .*LD16\(ea\).*', r'.*before: .*LD64\(ea\); x\[(\d+)\] = .*']),
+                                 ('the place of a crash in the runtime', '--test=9', [r'in the runtime, hle_nvnTextureGetWidth at objects\.c:482', 'called from the game, f_[0-9a-f]+']),
+                                 ('the place of a crash in a library', '--test=10', ['in a library of the system', 'called from the game, f_[0-9a-f]+'])):
+        r = run(what, [option], 3, r'memory fault at address')
+        lines = find_fault.summary(r.stderr.splitlines(), program, os.path.join(build, 'code')) if r else []
+        print('\n'.join('    ' + x for x in lines))
+        if len(lines) < len(wanted) or not all(re.fullmatch(re.escape('[place] ') + w, x) for w, x in zip(wanted, lines)):
+            bad += 1
+            print(f'FAILED: {what}')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
     run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[end\] still running after 2 seconds')
     run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999', r'message to fsp-srv: command 9999 -> no answer\n',

@@ -1,0 +1,121 @@
+"""Says which operation of the game or of the runtime crashed, from the `place` lines that the runtime writes.
+
+The runtime has debugging information, the game's code has none. So the one C file with the function that crashed is compiled again
+with line numbers, which leaves the machine code as it was (that is checked). The result names the operation at which the program crashed
+and where the address it used came from: at most STEPS short lines, not the function.
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+import run_game
+
+STEPS = 8
+SET = r'c->x\[(\d+)\]\s*=(?!=)'
+
+
+def output(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, errors='replace', check=True).stdout
+
+
+def symbols(path):
+    """[(name, address, size)]: static functions of several files can share a name."""
+    found = []
+    for line in output('nm', '-S', '--defined-only', path).splitlines():
+        p = line.split()
+        if len(p) == 4 and p[2] in 'tTwW':
+            found.append((p[3], int(p[0], 16), int(p[1], 16)))
+    return found
+
+
+def short(line):
+    line = re.sub(r'\((?:uint|int)\d+_t\)', '', line.replace('c->', ''))
+    line = re.sub(r'\buint\d+_t ', '', line)
+    return re.sub(r'(0x[0-9a-f]+|\b\d+)ull\b', r'\1', line).strip()[:160]
+
+
+def origin(lines, at):
+    """The operation in line `at` and, going back through the text, those that made the address it used."""
+    line = lines[at]
+    m = re.search(r'\bea = ([^;]*);', line)
+    wanted = {int(r) for r in re.findall(r'c->x\[(\d+)\]', m.group(1) if m else line)}
+    if not m:
+        wanted -= {int(r) for r in re.findall(SET, line)}
+    out, jumps = ['crashed: ' + short(line)], False
+    for i in range(at - 1, -1, -1):
+        line = lines[i]
+        if not wanted or len(out) >= STEPS or line.startswith('void f_'):
+            break
+        jumps |= line.startswith('L_')
+        call = re.search(r'\b(f_[0-9a-f]+|rt_dispatch)\(c\);', line)
+        if call:
+            if gone := sorted(r for r in wanted if r < 19):
+                out.append(f'{", ".join(f"x{r}" for r in gone)}: left by the call of {call.group(1)}')
+                wanted -= set(gone)
+            continue
+        made = {int(r) for r in re.findall(SET, line)}
+        if made & wanted:
+            out.append(('(perhaps, there are jumps in between) ' if jumps else '') + 'before: ' + short(line))
+            source = re.sub(SET, '', line)
+            wanted = wanted - made | {int(r) for r in re.findall(r'c->x\[(\d+)\]', source)}
+    return out
+
+
+def in_game(name, offset, size, folder):
+    for file in sorted(os.listdir(folder)):
+        if not re.fullmatch(r'\w+_\d+\.c', file):
+            continue
+        with open(os.path.join(folder, file)) as f:
+            text = f.read()
+        if f'\nvoid {name}(Cpu *c) {{' not in text:
+            continue
+        inc = [x for d in run_game.INCLUDE for x in ('-I', d)]
+        with tempfile.TemporaryDirectory(dir=folder) as t:
+            o = os.path.join(t, 'lines.o')
+            for flags in ([], ['-O0']):
+                subprocess.run(['clang', *run_game.CFLAGS, *flags, *inc, '-gline-tables-only', '-c', os.path.join(folder, file), '-o', o], check=True, capture_output=True)
+                start, now = next(((a, s) for n, a, s in symbols(o) if n == name), (0, 0))
+                if now == size:
+                    break
+            else:
+                return ['the function came out different with line numbers, so the place is not known']
+            where = output('addr2line', '-i', '-e', o, hex(start + offset)).split()
+        lines = text.split('\n')
+        for w in where:  # (from the innermost inlined function outwards)
+            path, _, number = w.partition(':')
+            if os.path.basename(path) == file and number.isdigit() and int(number):
+                return origin(lines, int(number) - 1)
+        return ['no line belongs to this place']
+    return ['its C file was not found']
+
+
+def summary(log, program, folder):
+    places = [int(x.split()[2], 16) for x in log if re.fullmatch(r'\[fatal\]   place 0x[0-9a-f]+', x)]
+    if not places:
+        return []
+    out = []
+    try:
+        table = symbols(program)
+        for i, p in enumerate(places):
+            name, start, size = next((x for x in table if x[1] <= p < x[1] + x[2]), ('', 0, 0))
+            if re.fullmatch(r'f_[0-9a-f]+', name) and i:
+                out.append(f'called from the game, {name}')
+            elif re.fullmatch(r'f_[0-9a-f]+', name):
+                out.append(f'in the game, {name}')
+                out += in_game(name, p - start, size, folder)
+            elif name:
+                line = output('addr2line', '-e', program, hex(p)).split()[0]
+                called = output('c++filt', name).strip()
+                out.append(f'in the runtime, {called[:120]} at {os.path.basename(line)}')
+            else:
+                out.append('in a library of the system')
+    except (OSError, subprocess.CalledProcessError) as e:
+        out.append(f'not found: {type(e).__name__}')
+    return ['[place] ' + x for x in out]
+
+
+if __name__ == '__main__':
+    with open(sys.argv[1], errors='replace') as f:
+        print('\n'.join(summary(f.read().splitlines(), sys.argv[2], sys.argv[3])))
