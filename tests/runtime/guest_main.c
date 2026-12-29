@@ -616,10 +616,10 @@ static void graphics(void) {
         CHECK(!svc_unmap_physical(near, 0x40000, 0, 0, 0, 0, 0));
     }
 
-    {   // A shader that writes to an image whose number it puts together from two constants: not translated, but the report says how it does that
-        u8 *at = pool_memory + 0x3400;
+    for (int i = 0; i < 2; i++) {  // A shader that writes to an image whose number it puts together from two constants, and one with an instruction not handled
+        u8 *at = pool_memory + 0x3400 + i * 0x200;
         *(u32 *)at = 0x12345679;
-        const u64 words[8] = {code[0], 0x4C98000800470000, 0x4C40000C00570000, 0xEB200000FF070401, code[0], code[2], code[3], 0};
+        const u64 words[8] = {code[0], 0x4C98000800770000, 0x4C40000C00570000, i ? 0xDC38000000070401 : 0xEB200000FFF70401, code[0], code[2], code[3], 0};
         for (int k = 0; k < 8; k++) ((u64 *)(at + 0x100))[k] = words[k];
         const u64 data[2] = {(u64)at, (u64)control};
         CHECK(NVN(ProgramSetShaders, &program[2], 1, data) == 1);
@@ -650,6 +650,8 @@ static void graphics(void) {
     more_memory = 0x10000;
     NVN(CommandBufferAddCommandMemory, &commands, &pool, 0xF000ull, 0x1000ull), NVN(CommandBufferAddControlMemory, &commands, pool_memory + 0x8000, 0x1000ull);
     NVN(CommandBufferBeginRecording, &commands);
+    static const u64 some[2] = {0x80, 0x81};
+    NVN(CommandBufferBindSeparateTextures, &commands, 1, 3, 2, some), NVN(CommandBufferBindImages, &commands, 5, 0, 1, some);
     const u64 at = (u64)pool_memory;
     static const u8 numbers[24] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
     NVN(CommandBufferUpdateUniformBuffer, &commands, at + 0x200, 0x100ull, 8ull, 24ull, numbers);

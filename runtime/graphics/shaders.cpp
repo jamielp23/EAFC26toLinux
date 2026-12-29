@@ -32,6 +32,7 @@ std::string g_folder;
 struct Count { unsigned seen = 0, translated = 0, memory = 0; } g_count[6];
 std::map<std::string, unsigned> g_reasons;
 std::map<std::string, unsigned> g_handles;
+std::map<std::string, std::set<unsigned>> g_places;  // where in c2 the numbers of textures and images are: by stage and instruction
 std::map<uint64_t, unsigned> g_starts;
 bool g_busy = false;
 
@@ -66,7 +67,7 @@ uint64_t end_of(const uint8_t *code, uint64_t limit, int stage) {
 
 // How a shader makes the number (handle) that names a texture or image, when the instruction takes it from a register: "c2[]|c3[]" for two words
 // of constant buffers put together. Only kinds, for the report: it tells what a translation has to follow.
-std::string handle_from(const uint8_t *code, uint64_t at, unsigned reg, int depth = 0) {
+std::string handle_from(const uint8_t *code, uint64_t at, unsigned reg, std::set<unsigned> &places, int depth = 0) {
     if (reg == 255) return "0";
     if (depth > 4) return "...";
     while (at >= 8) {
@@ -77,8 +78,11 @@ std::string handle_from(const uint8_t *code, uint64_t at, unsigned reg, int dept
         const bool ldc = (op & 0xFFF8) == 0xEF90, two = ldc && (op & 7) == 5;
         if (op >= 0xE200 && op < 0xE400) return "(branch)";
         if ((to != reg && !(two && to + 1 == reg)) || (op & 0xFF00) == 0xEB00 || (op & 0xFFF0) == 0xEF50 || (op & 0xFFF8) == 0xEED8) continue;
+        const auto constant = [&](unsigned buffer, unsigned offset) { if (buffer == 2) places.insert(offset); };
         const std::string slot = "c" + std::to_string(w >> 34 & 31) + "[]";
-        const auto from = [&](unsigned r) { return handle_from(code, at, r, depth + 1); };
+        const auto from = [&](unsigned r) { return handle_from(code, at, r, places, depth + 1); };
+        if ((op & 0xFFF8) == 0x4C98 || (op & 0xFFF8) == 0x4C40) constant(w >> 34 & 31, (w >> 20 & 0x3FFF) * 4);
+        if (ldc && (w >> 8 & 0xFF) == 0xFF) constant(w >> 36 & 31, (w >> 20 & 0xFFFF) + (to == reg ? 0 : 4));
         if (ldc) return "c" + std::to_string(w >> 36 & 31) + ((w >> 8 & 0xFF) == 0xFF ? "[]" : "[register]");
         switch (op & 0xFFF8) {
         case 0x4C98: return slot;                                      // MOV
@@ -92,7 +96,7 @@ std::string handle_from(const uint8_t *code, uint64_t at, unsigned reg, int dept
     }
     return "nothing";
 }
-void handles(const uint8_t *code, uint64_t size, std::map<std::string, unsigned> &out) {
+void handles(const uint8_t *code, uint64_t size, std::map<std::string, unsigned> &out, std::map<std::string, std::set<unsigned>> &places) {
     for (uint64_t at = 0; at + 8 <= size; at += 8) {
         const uint64_t w = word(code + at);
         if (at / 8 % 4 == 0) continue;
@@ -101,7 +105,7 @@ void handles(const uint8_t *code, uint64_t size, std::map<std::string, unsigned>
         if (w >> 51 == 0xDEB8 >> 3) what = "TEX";
         if (w >> 51 == 0xDEF8 >> 3) what = "TLD4";
         if (w >> 56 == 0xEB && !(w >> 51 & 1)) what = w >> 53 & 1 ? "SUST" : "SULD", reg = w >> 39 & 0xFF;
-        if (what) out[std::string(what) + " " + handle_from(code, at, reg)]++;
+        if (what) out[std::string(what) + " " + handle_from(code, at, reg, places[what])]++;
     }
 }
 
@@ -138,9 +142,11 @@ void work() {
         char name[40];
         std::snprintf(name, sizeof name, "%016llx.%s", (unsigned long long)job.hash, kStage[job.stage]);
         std::map<std::string, unsigned> made;
-        if (job.stage == STAGE_COMPUTE || size > 0x80) handles(job.code.data() + (job.stage == STAGE_COMPUTE ? 0 : 0x80), size - (job.stage == STAGE_COMPUTE ? 0 : 0x80), made);
+        std::map<std::string, std::set<unsigned>> places;
+        if (job.stage == STAGE_COMPUTE || size > 0x80) handles(job.code.data() + (job.stage == STAGE_COMPUTE ? 0 : 0x80), size - (job.stage == STAGE_COMPUTE ? 0 : 0x80), made, places);
         l.lock();
         for (const auto &[k, v] : made) g_handles[k] += v;
+        for (const auto &[k, v] : places) g_places[std::string(kStage[job.stage]) + " " + k].insert(v.begin(), v.end());
         Count &n = g_count[job.stage];
         if (s && s->msl) n.translated++, n.memory += s->uses_gmem;
         else g_reasons[why]++;
@@ -197,6 +203,11 @@ void shader_report() {
     std::string s;
     for (const auto &[k, v] : g_handles) s += "  " + k + " x" + std::to_string(v);
     if (!s.empty()) LOG("[shaders] textures and images named by a register:%s\n", s.substr(0, 520).c_str());
+    for (const auto &[k, v] : g_places) {
+        std::string list;
+        for (unsigned at : v) { char b[12]; std::snprintf(b, sizeof b, " %x", at); list += b; }
+        if (!list.empty()) LOG("[shaders] places in c2 for %s:%s\n", k.c_str(), list.substr(0, 480).c_str());
+    }
     std::vector<std::pair<unsigned, std::string>> why;
     for (const auto &[r, n] : g_reasons) why.push_back({n, r});
     std::sort(why.rbegin(), why.rend());

@@ -1,0 +1,224 @@
+// Maxwell instructions that LASRecomp's translator lacks and FC 26's shaders use. Becomes part of its translate.c: tests/support/runtime_build.py
+// puts it into the build folder's copy. Encodings: Mesa's NAK compiler, src/nouveau/compiler/nak/sm50.rs (MIT).
+//
+// Textures and images named by a register ("bindless"). The number comes from the constant buffer with the draw's bindings, so the runtime
+// makes it: bits 0-17 the place in the texture pool, bit 18 a buffer and not a 1D texture, bit 19 a format of whole numbers, bits 20-31 the
+// place in the sampler pool. In Vulkan each pool is a set of descriptor arrays, one per kind of view. Descriptor set 3:
+enum {
+    X_FLOAT = 0,     // + TEXTYPE_*: sampled images whose texels are read as floats
+    X_WHOLE = 8,     // + TEXTYPE_*: the same as whole numbers
+    X_SAMPLER = 16,
+    X_IMAGE = 17,    // + place in x_dims: storage images, floats
+    X_IMAGE_WHOLE = 23,
+    X_IMAGE_RAW = 29,  // one unsigned number per 8, 16 or 32 bits of the texel, whatever its format
+};
+static const char *const x_kinds[8] = {"1D", "2D", "3D", "Cube", "2DArray", "CubeArray", "1DArray", "Buffer"};
+static const char *const x_dims[6] = {"1D", "Buffer", "1DArray", "2D", "2DArray", "3D"};
+
+static void x_declare(Ctx *c, Str *s) {
+    for (int i = 0; i < 8; i++) {
+        if (c->x_float >> i & 1) sp(s, "layout(set = 3, binding = %d) uniform texture%s xt%d[];\n", X_FLOAT + i, x_kinds[i], i);
+        if (c->x_whole >> i & 1) sp(s, "layout(set = 3, binding = %d) uniform utexture%s xu%d[];\n", X_WHOLE + i, x_kinds[i], i);
+    }
+    if (c->x_sampler) sp(s, "layout(set = 3, binding = %d) uniform sampler xs[];\n", X_SAMPLER);
+    if (c->x_compare) sp(s, "layout(set = 3, binding = %d) uniform samplerShadow xc[];\n", X_SAMPLER);
+    for (int i = 0; i < 6; i++) {
+        if (c->x_image >> i & 1)
+            sp(s, "layout(set = 3, binding = %d) uniform image%s xi%d[];\nlayout(set = 3, binding = %d) uniform uimage%s xw%d[];\n",
+               X_IMAGE + i, x_dims[i], i, X_IMAGE_WHOLE + i, x_dims[i], i);
+        if (c->x_raw >> i & 1) sp(s, "layout(set = 3, binding = %d) uniform uimage%s xr%d[];\n", X_IMAGE_RAW + i, x_dims[i], i);
+        if (c->x_atomic >> i & 1) sp(s, "layout(set = 3, binding = %d, r32ui) uniform uimage%s xa%d[];\n", X_IMAGE_RAW + i, x_dims[i], i);
+    }
+    if (c->x_shared) sp(s, "shared uint smem[%u];\n", X_SHARED_WORDS);
+}
+
+static void x_extensions(Ctx *c, Str *s) {
+    if (c->x_float | c->x_whole | c->x_image | c->x_raw | c->x_atomic)
+        sp(s, "#extension GL_EXT_nonuniform_qualifier : require\n#extension GL_EXT_samplerless_texture_functions : require\n");
+    if (c->x_image | c->x_raw) sp(s, "#extension GL_EXT_shader_image_load_formatted : require\n");
+    if (c->x_compare) sp(s, "#extension GL_EXT_texture_shadow_lod : require\n");
+    if (c->x_vote) sp(s, "#extension GL_KHR_shader_subgroup_vote : require\n#extension GL_KHR_shader_subgroup_ballot : require\n");
+}
+
+// The components of uvec4 q that the mask selects, into registers from d on.
+static void x_results(Ctx *c, int d, uint32_t mask) {
+    for (int i = 0, n = 0; i < 4; i++) {
+        if (!(mask >> i & 1)) continue;
+        const int r = d == RZ || d + n >= RZ ? RZ : d + n;
+        n++;
+        if (r != RZ) { c->reg_used[r] = 1; sp(&c->body, "      r%d = q[%d];\n", r, i); }
+    }
+}
+
+// TEX.B and TLD4.B. At register b on: the number, then level or bias, offsets, and the depth to compare with, as far as there are any.
+static void x_texture(Ctx *c, uint64_t w, bool gather) {
+    const int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), target = (int)bits(w, 29, 2);
+    const bool array = bits(w, 28, 1), compare = bits(w, 50, 1);
+    const uint32_t mask = (uint32_t)bits(w, 31, 4);
+    static const uint8_t types[4][2] = {{TEXTYPE_1D, TEXTYPE_1D_ARRAY}, {TEXTYPE_2D, TEXTYPE_2D_ARRAY}, {TEXTYPE_3D, TEXTYPE_3D}, {TEXTYPE_CUBE, TEXTYPE_CUBE_ARRAY}};
+    const int type = types[target][array], n = target == 0 ? 1 : target == 1 ? 2 : 3;
+    int offsets = gather ? (int)bits(w, 36, 2) : (int)bits(w, 36, 1), mode = gather ? 0 : (int)bits(w, 37, 3);  // 0 implicit, 1 zero, 2 bias, 3 level
+    int next = (int)bits(w, 20, 8);
+    if ((target == 2 && (array || compare)) || (gather && (target == 0 || target == 2)) || (offsets && target == 3) || mode == 4 || mode == 5 || offsets == 3 ||
+        (!gather && bits(w, 40, 1)) || bits(w, 35, 1)) {
+        fail(c, "bindless texture instruction of a kind not handled (dimension %d, array %d, compare %d, offsets %d, level %d)", target, array, compare, offsets, mode);
+        return;
+    }
+    if (mode >= 6) mode -= 4;  // (.LBA, .LLA)
+    if (c->stage != STAGE_FRAGMENT && mode != 3) mode = 1;  // (no neighbours to take a level from)
+    char at[200], level[40] = "0.0f", ref[40] = "", by[2][16];
+    const char *const number = R(next); next++;
+    if (mode >= 2) { sprintf(level, "%s", F(R(next))); next++; }
+    for (int i = 0; i < offsets; i++) { sprintf(by[i], "%s", R(next)); next++; }
+    if (compare) { sprintf(ref, "%s", F(R(next))); next++; }
+    const int first = a == RZ ? RZ : a + array;
+    if (n == 1) sprintf(at, "%s", F(R(first)));
+    else if (n == 2) sprintf(at, "vec2(%s, %s)", F(R(first)), F(R(first == RZ ? RZ : first + 1)));
+    else sprintf(at, "vec3(%s, %s, %s)", F(R(first)), F(R(first == RZ ? RZ : first + 1)), F(R(first == RZ ? RZ : first + 2)));
+    if (compare) c->x_compare = true; else c->x_sampler = true;
+    c->x_float |= 1u << type;
+    sp(&c->body, "    { uint h = %s; %s p = %s; uvec4 q;\n", number, n == 1 ? "float" : n == 2 ? "vec2" : "vec3", at);
+    char texture[2][160], whole[8], place[60];
+    for (int k = 0; k < 2; k++)
+        sprintf(texture[k], "%ssampler%s%s(%s%d[nonuniformEXT(h & 0x3FFFFu)], %s[nonuniformEXT(h >> 20)])", k ? "u" : "", x_kinds[type], compare ? "Shadow" : "",
+                k ? "xu" : "xt", type, compare ? "xc" : "xs");
+    sprintf(whole, "vec%d", n + array);
+    sprintf(place, array ? "%s(p, float(%s & 0xFFFFu))" : "p", whole, R(a));
+    if (gather) {
+        // Depth, and stencil or other whole numbers: read without a filter, so the kind of format matters
+        const int part = (int)bits(w, 38, 2);
+        const bool both = !compare;
+        if (both) c->x_whole |= 1u << type;
+        for (int k = 0; k <= both; k++) {
+            if (both) sp(&c->body, k ? "      } else {\n" : "      if ((h & 0x80000u) == 0u) {\n");
+            const char *const wrap = k ? "" : "floatBitsToUint";
+            char last[60];
+            if (compare) sprintf(last, ", %s", ref);
+            if (offsets == 2) {  // four offsets, one for each result
+                for (int i = 0; i < 4; i++) {
+                    char o[140];
+                    sprintf(o, "ivec2(bitfieldExtract(int(%s), %d, 6), bitfieldExtract(int(%s), %d, 6))", by[i / 2], i % 2 * 16, by[i / 2], i % 2 * 16 + 8);
+                    if (compare) sp(&c->body, "      q[%d] = floatBitsToUint(textureGatherOffset(%s, %s%s, %s).w);\n", i, texture[0], place, last, o);
+                    else sp(&c->body, "      q[%d] = %s(textureGatherOffset(%s, %s, %s, %d).w);\n", i, wrap, texture[k], place, o, part);
+                }
+            } else if (offsets) {
+                char o[140];
+                sprintf(o, "ivec2(bitfieldExtract(int(%s), 0, 6), bitfieldExtract(int(%s), 8, 6))", by[0], by[0]);
+                if (compare) sp(&c->body, "      q = floatBitsToUint(textureGatherOffset(%s, %s%s, %s));\n", texture[0], place, last, o);
+                else sp(&c->body, "      q = %s(textureGatherOffset(%s, %s, %s, %d));\n", wrap, texture[k], place, o, part);
+            } else if (compare) sp(&c->body, "      q = floatBitsToUint(textureGather(%s, %s%s));\n", texture[0], place, last);
+            else sp(&c->body, "      q = %s(textureGather(%s, %s, %d));\n", wrap, texture[k], place, part);
+        }
+        if (both) sp(&c->body, "      }\n");
+    } else {
+        if (offsets) {  // (offsets known only at run time: moved by whole texels of the level)
+            const char *const l = mode == 3 ? "int(max(lod_, 0.0f))" : "0";
+            if (mode == 3) sp(&c->body, "      float lod_ = %s;\n", level);
+            if (n == 1) sp(&c->body, "      p += float(bitfieldExtract(int(%s), 0, 4)) / float(textureSize(%s, %s)%s);\n", by[0], texture[0], l, array ? ".x" : "");
+            else if (n == 2) sp(&c->body, "      p += vec2(bitfieldExtract(int(%s), 0, 4), bitfieldExtract(int(%s), 4, 4)) / vec2(textureSize(%s, %s)%s);\n",
+                                by[0], by[0], texture[0], l, array ? ".xy" : "");
+            else sp(&c->body, "      p += vec3(bitfieldExtract(int(%s), 0, 4), bitfieldExtract(int(%s), 4, 4), bitfieldExtract(int(%s), 8, 4)) / vec3(textureSize(%s, %s));\n",
+                    by[0], by[0], by[0], texture[0], l);
+        }
+        char where[200], more[60] = "";
+        const char *const call = mode == 1 || mode == 3 ? "textureLod" : "texture";
+        if (mode) sprintf(more, ", %s", level);
+        if (!compare) sprintf(where, "%s%s", place, more);
+        else if (type == TEXTYPE_CUBE_ARRAY) sprintf(where, "%s, %s%s", place, ref, more);
+        else sprintf(where, type == TEXTYPE_1D ? "vec3(%s, 0.0f, %s)%s" : type == TEXTYPE_1D_ARRAY || type == TEXTYPE_2D ? "vec3(%s, %s)%s" : "vec4(%s, %s)%s", place, ref, more);
+        sp(&c->body, compare ? "      q = uvec4(floatBitsToUint(%s(%s, %s)));\n" : "      q = floatBitsToUint(%s(%s, %s));\n", call, texture[0], where);
+    }
+    x_results(c, d, mask);
+    sp(&c->body, "    }\n");
+}
+
+// Where in an image: its registers begin at a.
+static void x_place(Ctx *c, int dim, int a, char *out) {
+    const char *const x = R(a), *const y = R(a == RZ ? RZ : a + 1), *const z = R(a == RZ ? RZ : a + 2);
+    if (dim < 2) sprintf(out, "int(%s)", x);
+    else if (dim < 4) sprintf(out, dim == 2 ? "ivec2(%s, %s & 0xFFFFu)" : "ivec2(%s, %s)", x, y);
+    else sprintf(out, dim == 4 ? "ivec3(%s, %s, %s & 0xFFFFu)" : "ivec3(%s, %s, %s)", x, y, z);
+}
+
+static bool x_instruction(Ctx *c, uint64_t w) {
+    const int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
+    const uint32_t op = (uint32_t)(w >> 48);
+    char at[100];
+    if ((op & 0xFFF8) == 0xDEB8 || (op & 0xFFF8) == 0xDEF8) {
+        x_texture(c, w, (op & 0xFFF8) == 0xDEF8);
+    } else if ((op & 0xFFC8) == 0xEB00) {  // SULD, SUST with a number from a register
+        const int dim = (int)bits(w, 33, 3);
+        const bool raw = bits(w, 52, 1), store = bits(w, 53, 1);
+        if (dim > 5) { fail(c, "image of dimension %d", dim); return true; }
+        x_place(c, dim, a, at);
+        sp(&c->body, "    { uint h = %s; uvec4 q = uvec4(0u);\n", R((int)bits(w, 39, 8)));
+        if (raw) {
+            const int size = (int)bits(w, 20, 3), words = size == 5 ? 2 : size == 6 ? 4 : 1;
+            if (bits(w, 23, 1) || size > 6) { fail(c, "raw image access by bytes"); return true; }
+            c->x_raw |= 1u << dim;
+            if (store) {
+                for (int i = 0; i < words; i++) sp(&c->body, "      q[%d] = %s;\n", i, R(d == RZ ? RZ : d + i));
+                sp(&c->body, "      imageStore(xr%d[nonuniformEXT(h & 0x3FFFFu)], %s, q);\n", dim, at);
+            } else {
+                sp(&c->body, "      q = imageLoad(xr%d[nonuniformEXT(h & 0x3FFFFu)], %s);\n", dim, at);
+                if (size == 1 || size == 3) sp(&c->body, "      q.x = uint(bitfieldExtract(int(q.x), 0, %d));\n", size == 1 ? 8 : 16);
+                x_results(c, d, (1u << words) - 1);
+            }
+        } else {
+            const uint32_t mask = (uint32_t)bits(w, 20, 4);
+            c->x_image |= 1u << dim;
+            if (store) {
+                for (int i = 0, n = 0; i < 4; i++)
+                    if (mask >> i & 1) { sp(&c->body, "      q[%d] = %s;\n", i, R(d == RZ ? RZ : d + n)); n++; }
+                sp(&c->body, "      if ((h & 0x80000u) == 0u) imageStore(xi%d[nonuniformEXT(h & 0x3FFFFu)], %s, uintBitsToFloat(q));\n"
+                             "      else imageStore(xw%d[nonuniformEXT(h & 0x3FFFFu)], %s, q);\n", dim, at, dim, at);
+            } else {
+                sp(&c->body, "      if ((h & 0x80000u) == 0u) q = floatBitsToUint(imageLoad(xi%d[nonuniformEXT(h & 0x3FFFFu)], %s));\n"
+                             "      else q = imageLoad(xw%d[nonuniformEXT(h & 0x3FFFFu)], %s);\n", dim, at, dim, at);
+                x_results(c, d, mask);
+            }
+        }
+        sp(&c->body, "    }\n");
+    } else if ((op & 0xFFF8) == 0xEA70) {  // SUATOM
+        static const char *const names[9] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor", "Exchange"};
+        const int dim = (int)bits(w, 33, 3), kind = (int)bits(w, 36, 3), what = (int)bits(w, 29, 4);
+        if (dim > 5 || kind > 1 || what > 8 || !names[what] || (kind == 1 && (what == 1 || what == 2)) || bits(w, 28, 1)) {
+            fail(c, "image atomic %d of type %d, dimension %d", what, kind, dim);
+            return true;
+        }
+        c->x_atomic |= 1u << dim;
+        x_place(c, dim, a, at);
+        sp(&c->body, "    { uint h = %s; uint q = imageAtomic%s(xa%d[nonuniformEXT(h & 0x3FFFFu)], %s, %s);\n", R((int)bits(w, 39, 8)), names[what], dim, at, R((int)bits(w, 20, 8)));
+        if (d != RZ) sp(&c->body, "      %s = q;\n", R(d));
+        sp(&c->body, "    }\n");
+    } else if ((op & 0xFFE8) == 0xEF48) {  // LDS, STS: memory that a group of a compute shader shares
+        const int size = (int)bits(w, 48, 3), words = size == 5 ? 2 : size == 6 ? 4 : 1, width = size < 2 ? 8 : 16;
+        if (c->stage != STAGE_COMPUTE || size > 6) { fail(c, "shared memory outside a compute shader, or of size %d", size); return true; }
+        c->x_shared = true;
+        sp(&c->body, "    { uint m = %s + 0x%xu, i = (m >> 2) & %uu, s = (m & 3u) * 8u;\n", R(a), (uint32_t)bits(w, 20, 24), X_SHARED_WORDS - 1);
+        if (op & 0x10) {
+            if (size < 4)
+                sp(&c->body, "      atomicAnd(smem[i], ~(0x%xu << s)); atomicOr(smem[i], (%s & 0x%xu) << s);\n", (1u << width) - 1, R(d), (1u << width) - 1);
+            else for (int k = 0; k < words; k++)
+                sp(&c->body, "      smem[(i + %du) & %uu] = %s;\n", k, X_SHARED_WORDS - 1, R(d == RZ ? RZ : d + k));
+        } else {
+            sp(&c->body, "      uvec4 q = uvec4(0u);\n");
+            if (size < 4) sp(&c->body, size & 1 ? "      q.x = uint(bitfieldExtract(int(smem[i]), int(s), %d));\n" : "      q.x = bitfieldExtract(smem[i], int(s), %d);\n", width);
+            else for (int k = 0; k < words; k++) sp(&c->body, "      q[%d] = smem[(i + %du) & %uu];\n", k, k, X_SHARED_WORDS - 1);
+            x_results(c, d, (1u << words) - 1);
+        }
+        sp(&c->body, "    }\n");
+    } else if ((op & 0xFFF8) == 0x50D8) {  // VOTE among the invocations that run together (the console: 32, here what the driver has)
+        static const char *const names[3] = {"subgroupAll", "subgroupAny", "subgroupAllEqual"};
+        const int what = (int)bits(w, 48, 2), p = (int)bits(w, 45, 3);
+        if (what > 2) { fail(c, "vote %d", what); return true; }
+        c->x_vote = true;
+        sp(&c->body, "    { bool v = %s;\n", P((int)bits(w, 39, 3), bits(w, 42, 1)));
+        if (d != RZ) sp(&c->body, "      %s = subgroupBallot(v).x;\n", R(d));
+        if (p != PT) { c->pred_used[p] = 1; sp(&c->body, "      p%d = %s(v);\n", p, names[what]); }
+        sp(&c->body, "    }\n");
+    } else {
+        return false;
+    }
+    return true;
+}

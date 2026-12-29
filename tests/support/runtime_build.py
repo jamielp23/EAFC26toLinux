@@ -19,6 +19,8 @@ def view(to, guest):
 
 
 # Corrections to LASRecomp's code. They go into a copy in the build folder: reference/ stays as it is. The text must be found exactly once.
+with open(os.path.join(ROOT, 'runtime', 'graphics', 'maxwell_extra.inc')) as _f:
+    EXTRA = _f.read()
 CORRECTIONS = {'kernel.c': [(
     # svcWaitProcessWideKeyAtomic gave up the mutex before it marked the key as waited for. The SDK only signals a key with that mark, so a
     # signal in between was never sent, and the thread slept for ever. The console's kernel marks the key first.
@@ -29,8 +31,31 @@ CORRECTIONS = {'kernel.c': [(
     'nvn/cmdbuf.c': [('memcpy(&rt.views[i], (void *)(uintptr_t)views[i], sizeof(NvnTextureView));', view('&rt.views[i]', 'views[i]')),
                      ('memcpy(&rt.dview, (void *)(uintptr_t)s.x[5], sizeof(NvnTextureView));', view('&rt.dview', 's.x[5]')),
                      ('memcpy(&ct.view, (void *)(uintptr_t)s.x[2], sizeof ct.view);', view('&ct.view', 's.x[2]')),
-                     ('memcpy(&t->view, (void *)(uintptr_t)view, sizeof t->view);', view('&t->view', 'view'))]}
+                     ('memcpy(&t->view, (void *)(uintptr_t)view, sizeof t->view);', view('&t->view', 'view'))],
+    # Shader instructions that the translator lacks (graphics/maxwell_extra.inc)
+    'nvn/maxwell/translate.c': [
+        ('    bool fail;\n    bool branchy;', '    uint32_t x_float, x_whole, x_image, x_raw, x_atomic;  // by kind of view: descriptor arrays in use\n'
+         '    bool x_sampler, x_compare, x_shared, x_vote;\n    bool fail;\n    bool branchy;'),
+        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
+        ('    if (bindless) { fail(c, "bindless tex"); return; }', '    if (bindless) { x_texture(c, w, false); return; }'),
+        ('    } else {\n        fail(c, "unknown instruction', '    } else if (!c->glsl || !x_instruction(c, w)) {\n        fail(c, "unknown instruction'),
+        ('    sp(&s, "%s", glsl_prelude + sizeof', '    x_extensions(c, &s);\n    sp(&s, "%s", glsl_prelude + sizeof'),
+        ('    sp(&s, "void main() {\\n");\n    if (stage == STAGE_VERTEX) {\n        sp(&s, "  gl_Position', '    x_declare(c, &s);\n    sp(&s, "void main() {\\n");\n    if (stage == STAGE_VERTEX) {\n        sp(&s, "  gl_Position')]}
 INCLUDE = [os.path.join(ROOT, 'runtime', d) for d in ('include', 'loader', 'core')] + [LAS]
+
+
+def corrected(f, folder):
+    """Writes the corrected copy of one of LASRecomp's files and returns its path."""
+    with open(os.path.join(LAS, f)) as h:
+        text = h.read()
+    for old, new in CORRECTIONS[f]:
+        if text.count(old) != 1:
+            raise ValueError(f'{f}: the place to correct was not found')
+        text = text.replace(old, new)
+    path = os.path.join(folder, os.path.basename(f))
+    with open(path, 'w') as h:
+        h.write(text)
+    return path
 
 
 def build(folder):
@@ -43,15 +68,7 @@ def build(folder):
     for f in THEIRS:  # (its system call entry gets another name: core/dispatch.cpp has ours in front of it)
         source = os.path.join(LAS, f)
         if f in CORRECTIONS:
-            with open(source) as h:
-                text = h.read()
-            for old, new in CORRECTIONS[f]:
-                if text.count(old) != 1:
-                    raise ValueError(f'{f}: the place to correct was not found')
-                text = text.replace(old, new)
-            source = os.path.join(folder, os.path.basename(f))
-            with open(source, 'w') as h:
-                h.write(text)
+            source = corrected(f, folder)
         jobs.append(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O2', '-w', '-Drt_svc=las_svc', '-I', os.path.dirname(os.path.join(LAS, f)), '-c', source])
     for j in jobs:
         if j[-1].endswith('am.c'):  # (services/additions.cpp completes some of its answers)

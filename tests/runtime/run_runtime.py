@@ -74,7 +74,8 @@ def main():
                        ('.nrr/list.nrr', b'NRR'), ('.DS_Store', b'junk'), ('some/._a', b'junk')):
         with open(os.path.join(romfs, path), 'wb') as f:
             f.write(data)
-    shutil.rmtree(saves, ignore_errors=True)
+    for folder in (saves, saves + '-2'):
+        shutil.rmtree(folder, ignore_errors=True)
     code = os.path.join(build, 'code')
     generate.generate(code, modules, 1, log=lambda s: None)
     c = [f for f in sorted(os.listdir(code)) if f.endswith('.c')]
@@ -116,21 +117,35 @@ def main():
         return subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, '--shaders=' + shaders, *options, *files], capture_output=True, text=True, timeout=120)
     early = {}  # endings that were run ahead, two at a time, each with folders of its own
 
-    def run(what, options, code, *patterns, times=1):
+    def saved(r):
+        return [int(n) for n in re.findall(r'save number: (\d+)', r.stderr)]
+
+    def run(what, options, code, *patterns, times=0):
+        """With times: two at once, each a chain of so many starts that go on with their own saves; the last result, or None if one was wrong."""
         nonlocal bad
-        for i in range(times):
-            r = early[options[0]] if options and options[0] in early else start(options)
-            numbers.extend(int(n) for n in re.findall(r'save number: (\d+)', r.stderr))
+
+        def chain(k):
+            where = [saves, saves + '-2'][k], [shaders, shaders + '-2'][k]
+            return [start(options, *where) for _ in range(times)]
+        if times:
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(chain, (0, 1)))
+            for one in results:
+                numbers.append([n for r in one for n in saved(r)])
+            results = results[1] + results[0]
+        else:
+            results = [early[options[0]] if options and options[0] in early else start(options)]
+        for i, r in enumerate(results):
             missing = [p for p in patterns if not re.search(p, r.stderr)]
             if r.returncode != code or missing:
                 bad += 1
                 print(f'FAILED: {what} (run {i + 1}): ended with {r.returncode}, missing {missing}\n{chr(10).join(x for x in r.stderr.splitlines() if x[:1] != '[' or x.startswith(('[guest]', '[fatal]', '[end]', '[start]')))[-4000:]}')
                 return
-        print(f'ok: {what}' + (f', {times} times' if times > 1 else ''))
+        print(f'ok: {what}' + (f', {len(results)} times' if times else ''))
         return r
     r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
-            r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 2 different ones, 1 translated', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction eb200', r'geom: 1 different ones, 0 translated',
-            r'not translated, 1 times: cset\n', r'1 virtual memory pools, 2 pieces given memory, 1 without', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=20)
+            r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 3 different ones, 2 translated', r'places in c2 for comp SUST: 1c\n', r'places used for textures, by stage: 0 5 0 0 0 0\n', r'places used for images, by stage: 0 0 0 0 0 1\n', r'an image is bound: stage 5, place 0, number 80\n', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction dc380', r'geom: 1 different ones, 0 translated',
+            r'not translated, 1 times: cset\n', r'1 virtual memory pools, 2 pieces given memory, 1 without', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=10)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
         order = re.findall(r'\[start\] (nn::init::Start calls its function \d|initialising \w+|__nnmusl_init_dso)', r.stderr)
@@ -138,17 +153,17 @@ def main():
             bad += 1
             print('FAILED: order of the start-up', order)
     lines = check_shaders.summary(shaders)
-    if lines != [f'[shaders] {s}: 1 of 1 translated ones are valid SPIR-V' for s in ('frag', 'comp')]:
+    if lines != ['[shaders] frag: 1 of 1 translated ones are valid SPIR-V', '[shaders] comp: 2 of 2 translated ones are valid SPIR-V']:
         bad += 1
         print('FAILED: shader check:', lines)
     for f in os.listdir(shaders):  # spoilt, it must be noticed
         with open(os.path.join(shaders, f), 'a') as h:
             h.write('nonsense')
     lines = check_shaders.summary(shaders)
-    if len(lines) != 3 or ' 0 of 1 ' not in lines[0] or '2 times not valid GLSL' not in lines[2]:
+    if len(lines) != 3 or ' 0 of 1 ' not in lines[0] or ' 0 of 2 ' not in lines[1] or '3 times not valid GLSL' not in lines[2]:
         bad += 1
         print('FAILED: shader check with a bad shader:', lines)
-    if numbers != list(range(20)):
+    if numbers != [list(range(10))] * 2:
         bad += 1
         print('FAILED: saves did not last from run to run, or kept what was not committed:', numbers)
     # The program ends in the middle of a commit: what was being committed must be there the next time.

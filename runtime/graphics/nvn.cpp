@@ -54,8 +54,16 @@ void shaders(const uint64_t *x) {  // (program, count, data)
         if (shown++ < 8) {
             LOG("[nvn] shader of stage %d: control section begins %x %x %x %x, code begins %x, constants at %x, %x bytes\n", i, control[0], control[1], control[2], control[3],
                 LD32(s.code_addr), s.const_offset, s.const_size);
-            LOG("[nvn]   header: %x %x %x %x %x %x %x\n", LD32(s.code_addr + 4), LD32(s.code_addr + 8), LD32(s.code_addr + 12), LD32(s.code_addr + 16), LD32(s.code_addr + 20),
-                LD32(s.code_addr + 24), LD32(s.code_addr + 28));
+            // (what is not zero, as place:value: the size of a compute shader's groups and of their shared memory must be somewhere here)
+            for (const uint64_t from : {s.code_addr, reinterpret_cast<uint64_t>(control)}) {
+                std::string list;
+                for (int k = 1; k < (i == 5 ? 64 : 32); k++) {  // (before the instructions)
+                    char b[24];
+                    std::snprintf(b, sizeof b, " %x:%x", k * 4, LD32(from + k * 4));
+                    if (LD32(from + k * 4)) list += b;
+                }
+                LOG("[nvn]   %s:%s\n", from != s.code_addr ? "control" : "header", list.c_str());
+            }
         }
         // How much may be read: up to the constants behind it, if that is where they are, and never past the mapped memory.
         uint64_t limit = 0x40000;
@@ -267,6 +275,7 @@ template <int kWhat> void none(Cpu *c) {  // a list that the runtime leaves empt
 }
 
 // ---- running command lists
+std::atomic<uint64_t> g_most[4][6];  // the most places in use, by kind and stage
 void run_list(uint64_t at, int depth) {
     while (at) {
         const auto *r = reinterpret_cast<const CmdRec *>(at);
@@ -298,6 +307,14 @@ void run_list(uint64_t at, int depth) {
                 LOG("[nvn] signal event %llx: %llx %llx %llx %llx %llx\n", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2], (unsigned long long)x[3],
                     (unsigned long long)x[4], (unsigned long long)x[5]);
             ST32(LD64(x[0]), uint32_t(x[4]));
+            break;
+        }
+        case CMD_BIND_TEXTURES: case CMD_BIND_IMAGES: case CMD_BIND_STORAGE_BUFFERS: case CMD_BIND_UNIFORM_BUFFERS: {  // (stage, first, how many)
+            const int kind = r->op == CMD_BIND_TEXTURES ? 0 : r->op == CMD_BIND_IMAGES ? 1 : r->op == CMD_BIND_STORAGE_BUFFERS ? 2 : 3;
+            std::atomic<uint64_t> &most = g_most[kind][std::min<uint64_t>(x[0], 5)];
+            for (uint64_t now = most, end = x[1] + x[2]; now < end && !most.compare_exchange_weak(now, end);) {}
+            static std::atomic<int> shown;
+            if (kind == 1 && x[2] && shown++ < 4) LOG("[nvn] an image is bound: stage %llu, place %llu, number %llx\n", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)LD64(uint64_t(r->extra)));
             break;
         }
         default: break;  // pictures: counted only
@@ -345,6 +362,9 @@ void graphics_report() {
     for (const std::string &n : g_lacking) s += " " + n.substr(3);
     if (!s.empty()) LOG("[nvn]  %s\n", s.substr(0, 580).c_str());
     const uint64_t frames = g_frames;
+    for (int k = 0; k < 4; k++)
+        LOG("[nvn] places used for %s, by stage: %llu %llu %llu %llu %llu %llu\n", k == 0 ? "textures" : k == 1 ? "images" : k == 2 ? "storage buffers" : "uniform buffers", (unsigned long long)g_most[k][0],
+            (unsigned long long)g_most[k][1], (unsigned long long)g_most[k][2], (unsigned long long)g_most[k][3], (unsigned long long)g_most[k][4], (unsigned long long)g_most[k][5]);
     LOG("[nvn] %llu command lists run, %llu frames shown (nothing is drawn yet)", (unsigned long long)g_lists.load(), (unsigned long long)frames);
     if (frames > 1) LOG(", %.1f frames a second", double(frames - 1) * 1e9 / double(g_last_frame - g_first_frame));
     LOG("\n");
