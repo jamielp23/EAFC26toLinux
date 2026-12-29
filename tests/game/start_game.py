@@ -6,6 +6,7 @@ It builds the runtime (seconds), links it with the game's code and runs that for
 generated/<folder>/start-report.txt: names of functions and services, addresses and counts, and what the game itself prints.
 """
 import argparse
+import json
 import os
 import platform
 import subprocess
@@ -13,15 +14,36 @@ import sys
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support')]
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support'), os.path.join(os.path.dirname(os.path.dirname(HERE)), 'recompiler')]
 import check_shaders  # noqa: E402
 import find_fault  # noqa: E402
+import generate  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
 
 # From the game's main.npdm, as reported by tools/analysis: title, system resource size, main thread's stack.
 PROCESS = ['--title=0x01004FF021942000', '--resource=0x600000', '--stack=0x100000']
 FIRST, LAST = 1500, 1500  # lines of the log to keep
+
+
+def translate_again(modules, paths, out):
+    """If the translator has changed since: translates again and compiles the C files that came out different."""
+    try:
+        with open(os.path.join(out, 'generator.txt')) as f:
+            version = f.read()
+    except OSError:
+        version = ''
+    if version == generate.VERSION or not os.path.isfile(os.path.join(out, 'modules.json')):
+        return
+    names = [n for n, _p in run_game.find_modules(modules[0])] if len(modules) == 1 else [m.partition('=')[0] for m in modules]
+    jobs = max(1, min(os.cpu_count() or 1, int(run_game.memory_gb() / run_game.MEMORY_PER_JOB)))
+    run_game.say('0/3 The translator has changed: translating again, then compiling what is different')
+    marker = os.path.join(out, 'generator.txt')
+    generate.generate(out, list(zip(names, paths)), min(jobs, 4), log=lambda s: run_game.say('  ' + s))
+    os.replace(marker, marker + '.new')  # (it counts once everything is compiled)
+    _objects, compiled, _cpu, failed, _remedies = run_game.compile_all(out, jobs, names, [])
+    os.replace(marker + '.new', marker)
+    run_game.say(f'  {compiled} files compiled' + (f', {len(failed)} of them failed' if failed else ''))
 
 
 def main():
@@ -47,6 +69,7 @@ def main():
         romfs = next((p for p in near if os.path.isdir(p)), None)
     if romfs and not os.path.isdir(romfs):
         ap.error(f'{romfs} is not a folder')
+    translate_again(a.modules, paths, out)
     code = [f for f in os.listdir(out) if f.endswith('.c')] if os.path.isdir(out) else []
     missing = [f for f in code if not os.path.isfile(os.path.join(out, f + '.o'))]
     if not code or missing:
@@ -75,7 +98,9 @@ def main():
     shaders = check_shaders.summary(os.path.join(out, 'shaders'))
     if any(x.startswith(('[fatal]   place ', '[look] ')) for x in lines):
         run_game.say('  Something went wrong: looking for the place (this can take a minute)')
-    fault = find_fault.looked(lines, program, out) + find_fault.summary(lines, program, out)
+    fault = find_fault.looked(lines, out) + find_fault.summary(lines, program, out)
+    with open(os.path.join(out, 'modules.json')) as f:
+        shaders.append(f"[start] setjmp is marked in {sum(m['stats'].get('setjmp', 0) for m in json.load(f))} places")
     kept = lines if len(lines) <= FIRST + LAST else lines[:FIRST] + [f'... {len(lines) - FIRST - LAST} lines left out ...'] + lines[-LAST:]
     report = os.path.join(out, 'start-report.txt')
     with open(report, 'w', encoding='utf-8') as f:

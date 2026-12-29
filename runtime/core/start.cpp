@@ -83,9 +83,9 @@ uint64_t host_symbol(std::string_view s) {
     if (s == "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci") return host_function(s, watch_open<1>);
     if (const uint64_t f = graphics_function(s)) return f;
     if (s == "__nnmusl_init_dso") return host_function(s, watch_init_dso);
-    // The original would do the wrong thing without a word: better to stop there.
-    for (std::string_view n : {"longjmp", "_longjmp", "siglongjmp"})
-        if (s == n) return host_function(s, nullptr);
+    if (s == "longjmp") return host_function(s, [](Cpu *c) { jump_back(c, "longjmp"); });
+    if (s == "_longjmp") return host_function(s, [](Cpu *c) { jump_back(c, "_longjmp"); });
+    if (s == "siglongjmp") return host_function(s, [](Cpu *c) { jump_back(c, "siglongjmp"); });
     return module_function(s);
 }
 

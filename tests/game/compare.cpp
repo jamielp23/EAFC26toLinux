@@ -1,10 +1,13 @@
 // Host side of run_game.py: loads the modules with the project's loader, links them, then runs recompiled functions from the
 // starting states in a file and compares every register and every byte of memory that the emulated original wrote.
 // Usage: compare <jobs file, or -> <module file>...        "-": load and link only
+#include <setjmp.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <sys/mman.h>
@@ -96,8 +99,15 @@ void map(uint64_t at, uint64_t size) {
 extern "C" {
 volatile int g_fnprof;
 void fnprof_hit(uint64_t, uint64_t, uint64_t) {}
+// Where setjmp was called: longjmp ends with a jump there, with the stack pointer of that time.
+struct Mark { uint64_t back, sp; jmp_buf host; };
+static std::deque<Mark> marks;
+void *rt_setjmp(Cpu *c) { return &marks.emplace_front(Mark{c->x[30], c->sp, {}}).host; }
 void rt_dispatch(Cpu *c) {
     GuestFn f = find(c->pc);
+    if (!f)
+        for (Mark &m : marks)
+            if (m.back == c->pc && m.sp == c->sp) _longjmp(m.host, 1);
     if (!f) { std::printf("%llx", LL(c->pc)); finish(kNoFunction); }
     __attribute__((musttail)) return f(c);
 }

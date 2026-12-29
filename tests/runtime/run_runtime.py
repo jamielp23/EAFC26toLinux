@@ -156,7 +156,7 @@ def main():
     shutil.rmtree(os.path.join(cache, '0'))
     os.makedirs(os.path.join(cache, '_', 'half'))
     run('a save after an interrupted commit', [], 0, r'save number: 999\n', r'guest failures: 0\n')
-    endings = [f'--test={i}' for i in (1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13)]  # (not those with a time limit)
+    endings = [f'--test={i}' for i in (1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14)]  # (not those with a time limit)
     own = [os.path.join(build, 'endings', x[2:]) for x in endings]
     shutil.rmtree(os.path.join(build, 'endings'), ignore_errors=True)
     with ThreadPoolExecutor(2) as pool:
@@ -174,11 +174,12 @@ def main():
             bad += 1
             print(f'FAILED: {what}')
     r = run('a copy without an address', ['--test=13'], 0, r'left out: 0x24 bytes from 0 to 0x\w+ \(buffer "some buffer" of 0x200 bytes, \+0x10\)', r'ATTENTION: 1 copies')
-    lines = find_fault.looked(r.stderr.splitlines(), program, os.path.join(build, 'code')) if r else []
+    lines = find_fault.looked(r.stderr.splitlines(), os.path.join(build, 'code')) if r else []
     print('\n'.join('    ' + x for x in lines))
-    if not re.search(r'its own argument\n\[look\] passed on by f_\w+\n(.*\n)*.*before: .*ea = x\[\d+\] \+ 0x8; .*LD64\(ea\)', '\n'.join(lines)):
+    if not re.search(r'its own argument\n\[look\] passed on by the call before 0x\w+\n(.*\n)*.*before: .*ea = x\[\d+\] \+ 0x8; .*LD64\(ea\)', '\n'.join(lines)):
         bad += 1
         print('FAILED: who asked for a copy without an address')
+    run('longjmp to a function that has returned', ['--test=14'], 3, r'\[end\] longjmp to a place that is not known')
     run('virtual memory from nowhere', ['--test=12'], 3, r'does not fit [0-9a-f]+: pool 1234, 0 -> 0, 10000 bytes', r'\[end\] a request for virtual graphics memory')
     run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')

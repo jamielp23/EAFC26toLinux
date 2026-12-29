@@ -1,6 +1,7 @@
 // Calls by guest address, system calls, and the end of the program with a report of where it stood.
 #include <cxxabi.h>
 #include <execinfo.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <deque>
+#include <memory>
 #include <mutex>
 
 #include "../graphics/graphics.hpp"
@@ -72,8 +74,23 @@ constexpr unsigned kCache = 4096;
 thread_local struct { uint64_t addr; GuestFn fn; } t_cache[kCache];
 unsigned slot(uint64_t pc) { return unsigned((pc >> 4) ^ (pc >> 14)) & (kCache - 1); }
 
+// setjmp and longjmp. The guest's own functions keep and bring back the guest's registers; what is kept here is the place in the translated
+// program (generate.py calls _setjmp there). An entry is dead once its function has returned: the stack pointer tells.
+struct HostPlace { jmp_buf at; };
+struct Mark { uint64_t buffer, sp, back; std::unique_ptr<HostPlace> host; };
+thread_local std::vector<Mark> t_marks;
+thread_local const Mark *t_landing;  // longjmp is under way
+
+[[noreturn]] void land(Cpu *c) {
+    const Mark *m = t_landing;
+    t_landing = nullptr;
+    c->x[30] = m->back;
+    _longjmp(m->host->at, 1);
+}
+
 [[gnu::noinline]] void miss(Cpu *c) {
     const uint64_t pc = c->pc;
+    if (t_landing && pc == t_landing->back) land(c);  // (the SDK's longjmp ends with a jump there)
     if (pc - HLE_BASE < HLE_SIZE && !(pc & 15) && (pc - HLE_BASE) / 16 < g_host.size()) {
         Host &h = g_host[(pc - HLE_BASE) / 16];
         h.calls.fetch_add(1, std::memory_order_relaxed);
@@ -166,15 +183,25 @@ std::string describe(uint64_t a) {
     return b;
 }
 
+void jump_back(Cpu *c, const char *name) {
+    const uint64_t buffer = c->x[0], real = g_loader.find(name);
+    const auto m = std::find_if(t_marks.begin(), t_marks.end(), [&](const Mark &x) { return x.buffer == buffer; });
+    if (!real) FATAL("no module has %s\n", name);
+    if (m == t_marks.end() || m->sp < c->sp) FATAL("%s to a place that is not known (%llx), called from %s\n", name, (unsigned long long)buffer, describe(c->x[30]).c_str());
+    t_landing = &*m;
+    guest_call(c, real);
+    land(c);
+}
+
 void look_back(int argument, const char *what) {
-    void *frames[64];
-    const int n = backtrace(frames, 64);
     LOG("[look] x%d %s\n", argument, what);
-    for (int i = 0, shown = 0; i < n && shown < 6; i++) {
-        const auto at = reinterpret_cast<uint64_t>(frames[i]);
-        const std::string s = host_place(at);
-        if (s.empty()) continue;
-        LOG("[look] place %#llx in %s\n", (unsigned long long)(at - 1 - reinterpret_cast<uint64_t>(&__executable_start)), s.c_str()), shown++;
+    const Cpu *c = kernel_current_cpu();
+    if (!c) return;
+    uint64_t back = c->x[30], frame = c->x[29];
+    for (int i = 0; i < 8 && back; i++) {
+        LOG("[look] place %#llx in %s\n", (unsigned long long)back, describe(back).c_str());
+        if (frame & 7 || frame < c->sp || frame - c->sp > 0x10000) break;
+        back = LD64(frame + 8), frame = LD64(frame);
     }
 }
 
@@ -212,6 +239,13 @@ void stop(int status) {
 using namespace nx;
 
 extern "C" {
+// Called just before the guest's setjmp: where the host's own is to put its registers.
+void *rt_setjmp(Cpu *c) {
+    const uint64_t buffer = c->x[0], sp = c->sp;
+    std::erase_if(t_marks, [&](const Mark &m) { return m.sp < sp || m.buffer == buffer; });
+    t_marks.push_back({buffer, sp, c->x[30], std::make_unique<HostPlace>()});
+    return &t_marks.back().host->at;
+}
 volatile int g_fnprof;
 void fnprof_hit(uint64_t, uint64_t, uint64_t) {}
 int rt_hook(Cpu *, uint64_t) { return 0; }

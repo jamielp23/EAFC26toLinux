@@ -7,6 +7,7 @@ Built on LASRecomp's lifter and function emitter (reference/LASRecomp/tools, MIT
   - files are made in parts by several processes, so memory use grows with the input, not with the output;
   - jump tables are read from the code that uses them (jump_tables.py), so that most need no jump-to-anywhere fallback;
   - exclusive pairs (LDXP / STXP) are translated, and returns written as `br x30` are recognised;
+  - a call of setjmp also marks the place in the translated program, so that longjmp can go back there;
   - nothing of LASRecomp's game (patches, hooks, randomizer) takes part.
 
 Usage: generate.py <out folder> name=file [name=file ...] [--jobs N] [--base 0x7000000000]
@@ -34,6 +35,8 @@ from nso_image import open_module  # noqa: E402
 
 gen.RANDO_CODE, gen.HOOKS, gen.PATCHES = {}, {}, {}
 BASE, ALIGN = 0x7000000000, 0x200000
+VERSION = '2'  # raised when the output changes for the same input: tests/game/start_game.py then translates again
+SETJMP = {'setjmp', '_setjmp', 'sigsetjmp', '__sigsetjmp'}
 FILE_TEXT, FILE_FUNCTIONS = 0xC000, 1500  # guest code and functions per C file, at most (one big function may exceed it)
 
 
@@ -72,11 +75,28 @@ class Module(gen.Module):
         self.cache, self.stats, self.found_stats, self.tables, self.fallbacks = {}, Counter(), Counter(), {}, []
         self.untranslated = []
         self.missing = {}  # address of an instruction the lifter does not know: why
+        self.setjmp = {f'f_{a:x}' for a in self.ways_to(SETJMP)}
         self.code = jump_tables.Code(self.words, self.lo, self.data)
 
     def data(self, a, size):
         off = a - self.base
         return bytes(self.nso.image[off:off + size]) if 0 <= off <= len(self.nso.image) - size else None
+
+    def ways_to(self, names):
+        """Addresses in this module where a call gets to one of these functions: its own, or the stub (adrp x16; ldr x17, [x16, #n]) of an import."""
+        n, out = self.nso, set()
+        slots = {self.base + at for at, _typ, sym, _add in n.relocs if sym and n.syms[sym][0] in names}
+        for name, _info, defined, value, *_rest in n.syms:
+            if name in names and defined:
+                out.add(self.base + value)
+        if slots:
+            for i, w in enumerate(self.words[:-1]):
+                if w & 0x9F00001F == 0x90000010 and self.words[i + 1] & 0xFFC003FF == 0xF9400211:
+                    pc = self.lo + i * 4
+                    page = (pc & ~0xFFF) + (sext((w >> 5 & 0x7FFFF) << 2 | w >> 29 & 3, 21) << 12)
+                    if page + (self.words[i + 1] >> 10 & 0xFFF) * 8 in slots:
+                        out |= {pc, pc - 4} if i and self.words[i - 1] == 0xD503245F else {pc}  # (perhaps after `bti c`)
+        return out
 
     def functions(self):
         """Every function start, sorted; fills self.tables. First what cannot be anything else: described, exported, pointed at
@@ -205,6 +225,11 @@ class Module(gen.Module):
             self.untranslated += [{'at': hex(a), 'function': hex(entry), 'why': self.missing[a], 'reachable': a in reached} for a in here]
         if isinstance(tables, Resolved):
             lines = [x.replace('goto L_dispatch;', '__attribute__((musttail)) return rt_dispatch(c);') for x in lines]
+        if self.setjmp & {gen.fname(r) for r in self._refs}:
+            # The second return, by longjmp, comes out of the host's _setjmp here, with the guest's registers already as they were.
+            lines = [re.sub(r'(f_[0-9a-f]+)\(c\);', lambda m: f'if (!_setjmp(*(jmp_buf *)rt_setjmp(c))) {m.group()}' if m.group(1) in self.setjmp else m.group(), x)
+                     if 'c->x[30] = ' in x else x for x in lines]
+            self.stats['setjmp'] += sum('_setjmp(' in x for x in lines)
         return lines, self._refs
 
 
@@ -245,6 +270,8 @@ def _file(task):
         body += lines
         refs |= r
     head = ['#include "cpu.h"', '#include "simd.h"', '#include "cpu_extra.h"'] + [f'void {gen.fname(r)}(Cpu *c);' for r in sorted(refs)]
+    if any('rt_setjmp(' in x for x in body):  # (only there: a line more in a header, and the whole game would be compiled again)
+        head += ['#include <setjmp.h>', 'void *rt_setjmp(Cpu *c);']
     gen.write_if_changed(os.path.join(folder, f'{m.name}_{k:04d}.c'), '\n'.join(head + body) + '\n')
     m.stats.pop('br_dispatch', None), m.stats.pop('jumptables', None)
     return dict(m.stats), list(m.fallbacks), list(m.untranslated)
@@ -299,6 +326,8 @@ def generate(folder, modules, jobs, base=BASE, log=print):
     gen.write_if_changed(os.path.join(folder, 'modules.c'), '#include "rt_modules.h"\n' + rows)
     with open(os.path.join(folder, 'modules.json'), 'w') as f:
         json.dump(out, f, indent=1)
+    with open(os.path.join(folder, 'generator.txt'), 'w') as f:
+        f.write(VERSION)
     for fn in os.listdir(folder):  # an earlier run's extra files
         if re.fullmatch(r'\w+_(\d{4}|table)\.c', fn) and fn not in made:
             os.remove(os.path.join(folder, fn))

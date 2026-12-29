@@ -109,29 +109,37 @@ def in_game(name, offset, size, folder):
     return 'its C file was not found'
 
 
-def looked(log, program, folder):
-    """Who passed the argument that a `[look]` note of the runtime is about: from the call back through the callers, while it is their own argument."""
+def looked(log, folder):
+    """Who passed the argument that a `[look]` note of the runtime is about: from the call back through the callers, while it is their own
+    argument. The places are the guest's return addresses, which stand in the C files at each call."""
     notes = [x for x in log if x.startswith('[look] ')]
     if not notes or not (m := re.match(r'\[look\] x(\d+) ', notes[0])):
         return []
-    out, wanted = [notes[0][7:]], {int(m.group(1))}
-    try:
-        table = symbols(program)
-        for x in notes[1:5]:
-            p = int(x.split()[2], 16)
-            name, start, size = next((s for s in table if s[1] <= p < s[1] + s[2]), ('', 0, 0))
-            out.append(f'passed on by {name}')
-            found = in_game(name, p - start, size, folder)
-            if isinstance(found, str):
-                out.append(found)
-                break
-            steps, wanted = back(found[0], found[1] - 1, wanted, STEPS - sum(s.startswith(('before', '(', 'x')) for s in out[1:]))
-            out += steps
-            if not wanted:
-                break
-            out.append(', '.join(f'x{r}' for r in sorted(wanted)) + ': its own argument')
-    except (OSError, subprocess.CalledProcessError) as e:
-        out.append(f'not found: {type(e).__name__}')
+    files = []
+    for file in sorted(os.listdir(folder)):
+        if re.fullmatch(r'\w+_\d+\.c', file):
+            files.append(os.path.join(folder, file))
+    marks = {int(x.split()[2], 16): f'c->x[30] = {x.split()[2]}ull;' for x in notes[1:] if x.startswith('[look] place ')}
+    found = {}
+    for file in files:
+        with open(file) as f:
+            text = f.read()
+        for a, mark in marks.items():
+            if a not in found and mark in text:
+                lines = text.split('\n')
+                found[a] = lines, next(i for i, x in enumerate(lines) if mark in x)
+    out, wanted, used = [notes[0][7:]], {int(m.group(1))}, 0
+    for a in marks:
+        if a not in found:
+            out.append(f'the call before {a:#x} was not found')
+            break
+        lines, at = found[a]
+        steps, wanted = back(lines, at - 1, wanted, STEPS - used)
+        out += [f'passed on by the call before {a:#x}', *steps]
+        used += len(steps)
+        if not wanted:
+            break
+        out.append(', '.join(f'x{r}' for r in sorted(wanted)) + ': its own argument')
     return ['[look] ' + x for x in out]
 
 
@@ -164,4 +172,4 @@ def summary(log, program, folder):
 if __name__ == '__main__':
     with open(sys.argv[1], errors='replace') as f:
         text = f.read().splitlines()
-    print('\n'.join(looked(text, *sys.argv[2:4]) + summary(text, *sys.argv[2:4])))
+    print('\n'.join(looked(text, sys.argv[3]) + summary(text, *sys.argv[2:4])))

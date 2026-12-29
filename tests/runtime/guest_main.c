@@ -704,6 +704,59 @@ static void graphics(void) {
     u64 frame = 0;
     CHECK(!latest_frame(&frame, layer.space[0]) && frame == 12);
 }
+// setjmp and longjmp: out of deep recursion, again and again, with one place inside another, and with what registers held before
+typedef u64 Place[32];
+__attribute__((noinline)) void leave_place(Place p) { extern int setjmp(Place) __attribute__((returns_twice)); volatile u64 room[8]; room[0] = setjmp(p); checks++; }
+extern int setjmp(Place) __attribute__((returns_twice));
+extern void longjmp(Place, int) __attribute__((noreturn));
+static __attribute__((noinline)) u64 dive(Place out, int depth, int value) {
+    volatile u64 here[4] = {depth};
+    if (!depth) longjmp(out, value);
+    return dive(out, depth - 1, value) + here[0];
+}
+static __attribute__((noinline)) int catch_inner(Place outer, int n) {
+    Place inner;
+    const int got = setjmp(inner);
+    if (!got) dive(inner, 20, n + 1);
+    if (n & 1) dive(outer, 5, got + 1000);  // passes it on, as an error that is not for this place
+    return got;
+}
+static __attribute__((noinline)) u64 jumps(u64 seed, double fraction) {
+    Place out;
+    volatile u64 sum = 0;
+    volatile int n = 0;
+    const u64 a = seed * 3, b = seed ^ 0x55;  // (kept in registers over the jumps)
+    const double d = fraction * 2.5;
+    const int got = setjmp(out);
+    sum += got;
+    if (n < 40) {
+        const int now = n++;
+        if (now == 0) longjmp(out, 0);  // arrives as 1
+        sum += catch_inner(out, now);
+        dive(out, now * 10, 7);
+    }
+    return sum + a + b + (u64)(d * 4);
+}
+// The same buffer again in a function further in: the jump goes to the later of the two places.
+static __attribute__((noinline)) int again(Place p) {
+    volatile u64 room[6];
+    room[0] = 40;
+    const int got = setjmp(p);
+    if (!got) dive(p, 3, 2);
+    return got + room[0];
+}
+static __attribute__((noinline)) int place_used_twice(void) {
+    Place p;
+    if (setjmp(p)) return -1;
+    return again(p);
+}
+static void many_jumps(u64 seed) {
+    CHECK(place_used_twice() == 42);
+    u64 want = 1;  // round 0: 0 becomes 1. Even rounds: what catch_inner gives, then 7. Odd ones: 1000 more, from inside.
+    for (int now = 1; now < 40; now++) want += now & 1 ? now + 1 + 1000 : now + 1 + 7;
+    CHECK(jumps(seed, (double)seed) == want + seed * 3 + (seed ^ 0x55) + seed * 10);
+}
+
 // A copy without an address, asked for two calls away from where the address was read
 struct Source { u64 other, address; };
 static __attribute__((noinline)) void copy_it(Object *commands, u64 bytes, u64 to, u64 from) {
@@ -729,6 +782,8 @@ EXPORT void nnMain(u64 test) {
     network();
     audio();
     graphics();
+    many_jumps(12);
+    many_jumps(99);
     threads();
     service();
     tiny_service();
@@ -736,6 +791,12 @@ EXPORT void nnMain(u64 test) {
     print("guest failures: ", failures);
     if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
+    if (test == 14) {  // the function with that place has returned
+        static Place gone;
+        extern void leave_place(Place);
+        leave_place(gone);
+        longjmp(gone, 1);
+    }
     if (test == 13) {
         static Object builder, pool, buffer, commands;
         static const struct Source nothing, *volatile source = &nothing;
