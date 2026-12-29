@@ -32,7 +32,7 @@ std::string g_folder;
 struct Count { unsigned seen = 0, translated = 0, memory = 0; } g_count[6];
 std::map<std::string, unsigned> g_reasons;
 std::map<std::string, unsigned> g_handles;
-std::map<std::string, std::set<unsigned>> g_places;  // where in c2 the numbers of textures and images are: by stage and instruction
+std::map<std::string, std::set<unsigned>> g_places;  // where the numbers of textures and images are in c2, by stage and instruction, and what is read of c0
 std::map<uint64_t, unsigned> g_starts;
 bool g_busy = false;
 
@@ -109,9 +109,8 @@ void handles(const uint8_t *code, uint64_t size, std::map<std::string, unsigned>
     }
 }
 
-std::string reason(std::string e) {  // the same for all shaders with the same trouble: without the place, and the opcode without its operands
+std::string reason(std::string e) {  // the same for all shaders with the same trouble: without the place
     if (const size_t at = e.find(" at 0x"); at != e.npos) e.resize(at);
-    if (e.starts_with("unknown instruction ") && e.size() >= 36) e = e.substr(0, 25) + "...";
     return e;
 }
 
@@ -127,14 +126,16 @@ void work() {
         ShaderKey key = {};
         key.glsl = 1;
         key.vs_out_mask = ~0u;
-        maxwell_gmem_base = GUEST_LO, maxwell_gmem_size = 0x320000000;
-        maxwell_const_data = nullptr, maxwell_const_size = 0;
         const uint64_t size = job.code.size();
         job.code.resize(size + 64);  // (it reads whole bundles)
         ShaderInfo *s = nullptr;
         std::string why;
         if (job.stage == STAGE_VERTEX || job.stage == STAGE_FRAGMENT || job.stage == STAGE_COMPUTE) {
-            s = maxwell_translate(job.code.data(), size, job.stage, &key);
+            {
+                std::lock_guard one(shader_translator());
+                maxwell_gmem_base = GUEST_LO, maxwell_gmem_size = 0x320000000, maxwell_const_data = nullptr, maxwell_const_size = 0;
+                s = maxwell_translate(job.code.data(), size, job.stage, &key);
+            }
             if (!s->msl) why = reason(s->error[0] ? s->error : "no reason given");
         } else {
             why = std::string("no translation for this stage: ") + kStage[job.stage];
@@ -146,9 +147,13 @@ void work() {
         if (job.stage == STAGE_COMPUTE || size > 0x80) handles(job.code.data() + (job.stage == STAGE_COMPUTE ? 0 : 0x80), size - (job.stage == STAGE_COMPUTE ? 0 : 0x80), made, places);
         l.lock();
         for (const auto &[k, v] : made) g_handles[k] += v;
-        for (const auto &[k, v] : places) g_places[std::string(kStage[job.stage]) + " " + k].insert(v.begin(), v.end());
+        for (const auto &[k, v] : places) g_places["c2 for " + std::string(kStage[job.stage]) + " " + k].insert(v.begin(), v.end());
+        for (const char *p = s && s->msl ? s->msl : ""; (p = std::strstr(p, "cb0[")); p++) {
+            unsigned row, column;
+            if (std::sscanf(p, "cb0[%u][%u]", &row, &column) == 2) g_places["c0 for " + std::string(kStage[job.stage])].insert(row * 16 + column * 4);
+        }
         Count &n = g_count[job.stage];
-        if (s && s->msl) n.translated++, n.memory += s->uses_gmem;
+        if (s && s->msl) n.translated++, n.memory += std::strstr(s->msl, "uniform XRanges") != nullptr;
         else g_reasons[why]++;
         const std::string folder = g_folder;
         l.unlock();
@@ -168,17 +173,27 @@ void shader_folder(const char *folder) {
     g_folder = folder;
 }
 
-void shader_seen(const uint8_t *code, uint64_t limit, int stage) {
-    if (stage == STAGE_COMPUTE) {
-        const uint64_t start = start_of(code, std::min(limit, kMost));
-        std::lock_guard l(g_lock);
-        if (g_starts[start]++ == 0) LOG("[shaders] a compute shader's code begins %#llx bytes in%s\n", (unsigned long long)start, start == ~0ull ? ": not found" : "");
-        if (start != ~0ull) code += start, limit -= start;
-    }
-    const uint64_t size = end_of(code, std::min(limit, kMost), stage);
+std::mutex &shader_translator() {
+    static std::mutex one;
+    return one;
+}
+std::pair<uint64_t, uint64_t> shader_extent(const uint8_t *code, uint64_t limit, int stage) {
+    const uint64_t start = stage == STAGE_COMPUTE ? start_of(code, std::min(limit, kMost)) : 0;
+    if (start == ~0ull) return {0, 0};
+    return {start, end_of(code + start, std::min(limit - start, kMost), stage)};
+}
+uint64_t shader_hash(const uint8_t *code, uint64_t size, int stage) {
     uint64_t h = 0xcbf29ce484222325 ^ uint64_t(stage);
     for (uint64_t i = 0; i < size; i++) h = (h ^ code[i]) * 0x100000001b3;
+    return h;
+}
+
+void shader_seen(const uint8_t *code, uint64_t limit, int stage) {
+    const auto [start, size] = shader_extent(code, limit, stage);
+    code += start;
+    const uint64_t h = shader_hash(code, size, stage);
     std::lock_guard l(g_lock);
+    if (stage == STAGE_COMPUTE && g_starts[size ? start : ~0ull]++ == 0) LOG("[shaders] a compute shader's code begins %#llx bytes in%s\n", (unsigned long long)start, size ? "" : ": not found");
     if (!g_seen.insert(h).second) return;
     static bool started = false;
     if (!started) started = true, std::thread(work).detach();
@@ -206,7 +221,7 @@ void shader_report() {
     for (const auto &[k, v] : g_places) {
         std::string list;
         for (unsigned at : v) { char b[12]; std::snprintf(b, sizeof b, " %x", at); list += b; }
-        if (!list.empty()) LOG("[shaders] places in c2 for %s:%s\n", k.c_str(), list.substr(0, 480).c_str());
+        if (!list.empty()) LOG("[shaders] places in %s:%s\n", k.c_str(), list.substr(0, 480).c_str());
     }
     std::vector<std::pair<unsigned, std::string>> why;
     for (const auto &[r, n] : g_reasons) why.push_back({n, r});

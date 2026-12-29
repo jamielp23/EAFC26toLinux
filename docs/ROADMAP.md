@@ -11,7 +11,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 2 | Recompiler | `main`, `sdk` and the renderer generate and compile, using at most 12 GB of RAM; no unsupported instruction in reachable code; at least 95% of jump tables resolved; differential test over 10,000 instructions sampled from the game, 0 failures | **Done**, on the game: everything compiles; translating takes 3.1 GB; 99.8% of jump tables; 19,461 of 19,461 runs equal over 210,032 different instructions. One reachable instruction is not translated, see below |
 | 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | Under way: all three modules load, link and run their start-up code on the owner's PC |
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | Under way, see below |
-| 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | **Done** on the owner's PC: 1,758 frames at 30.0 a second in a start of 60 seconds, ended by the time limit. Nothing is drawn yet |
+| 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | **Done** on the owner's PC: 5,264 frames at 29.5 a second in a start of 180 seconds (the twentieth), ended by the time limit. Nothing was drawn in it |
 | 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | |
 | 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | |
 | 8 | Gameplay | A full match against the AI finishes with the right score and clock; screenshots compared with the Switch at fixed points | |
@@ -49,11 +49,13 @@ check. If it is ever reached, the program stops and names it.
 | Step | Check | State |
 |---|---|---|
 | 1. NVN's functions by name, its objects and command lists (LASRecomp's), the display, and a stand-in for the graphics card that runs the lists without drawing | `tests/runtime/run_runtime.py`: the test program goes through device, memory, shaders, a command list, events and a window | **Done** on the test program; the game gets as far as its first texture |
-| 2. The game's shaders counted, translated and validated | `start-report.txt` of the next start: 95% | Under way. Nineteenth start: 18 of 69 (vertex 10 of 10, fragment 4 of 17, compute 4 of 42). Every instruction named there as missing has since been added (`runtime/graphics/maxwell_extra.inc`): textures and images named by a register, image atomics, shared memory, votes. `tests/graphics/run_shaders.py` runs them on Vulkan and compares results. The next start gives the new figure. Vertex, fragment and compute only: other stages count as not translated |
-| 3. Drawing with Vulkan | One of the game's shader pairs draws a frame under RADV with a clean validation log | |
+| 2. The game's shaders counted, translated and validated | `start-report.txt` of the next start: 95% | Under way. Twentieth start: 62 of 69 (vertex 10 of 10, fragment 16 of 17, compute 36 of 42). Of the seven others, six used instructions that have since been added (LEA.HI, BFE.BREV, ATOMS) and one an instruction that the next report shows in full. `tests/graphics/run_shaders.py` runs the added instructions on Vulkan and compares results. Vertex, fragment and compute only: other stages count as not translated |
+| 3. Drawing with Vulkan (`runtime/graphics/vulkan.cpp`) | One of the game's shader pairs draws a frame under RADV with a clean validation log | Under way: **done on the test program only**. `tests/runtime/guest_drawing.c` clears, draws, computes and copies through NVN with shaders made from machine words, and compares pixels; the validation layer has no complaint, on a driver that runs on the processor. Not tried with the game, nor on a graphics card. Not handled, but counted in the report: several samples, geometry and tessellation shaders, targets with several layers, textures that share memory |
+| 4. A window | The game's frames appear in a window at the display's pace | |
 
 Assumed, because nothing public describes it: the driver version given to the game (53.400), and the order of the arguments of
-`nvnCommandBufferSignalEvent`. The report shows both. What the graphics card would compute for the processor to read back is missing.
+`nvnCommandBufferSignalEvent`. The report shows both. Taken from LASRecomp's older SDK and not
+checked against FC 26: where a compute shader finds its storage buffers, and where the size of its groups is written. The report shows both.
 
 Parts of the runtime: `runtime/core` and `runtime/services` are the project's own. The kernel objects, message passing and the small
 services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answer unknown commands and unknown services with
@@ -61,7 +63,7 @@ services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answ
 
 ## Next step
 
-Milestone 4, step 2: start the game again on the owner's PC with `tests/game/start_game.py`, and fix what the report shows
+Milestone 4, step 3: start the game with drawing on the owner's PC with `tests/game/start_game.py`, and fix what the report and the pictures show
 ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
 stays there, in `generated/`, which Git ignores; only `report.json` and
 `start-report.txt` are meant to be shared.

@@ -602,15 +602,21 @@ static void graphics(void) {
         CHECK(NVN(MemoryPoolInitialize, &far, &builder) == 1 && !NVN(MemoryPoolMap, &far) && NVN(MemoryPoolGetSize, &far) == 0x40000000);
         NVN(BufferBuilderSetDevice, &builder, &device), NVN(BufferBuilderSetDefaults, &builder), NVN(BufferBuilderSetStorage, &builder, &far, 0x100000ull, 0x20000ull);
         CHECK(NVN(BufferInitialize, &buffer, &builder) == 1);
-        volatile u32 *const there = (u32 *)NVN(BufferGetAddress, &buffer), *const here = (u32 *)(near + 0x30000);
-        CHECK(there && !there[0]);  // (nothing there yet)
+        const u64 there = NVN(BufferGetAddress, &buffer);
+        volatile u32 *const here = (u32 *)(near + 0x30000), *const seen = (u32 *)(near + 0x1000);
+        CHECK(there && there != near);
         here[5] = 55, *(u32 *)(near + 0x20000 + 4) = 66;
         CHECK(NVN(MemoryPoolMapVirtual, &far, 2, give) == 1);
-        CHECK(there[5] == 55 && there[0x10000 / 4 + 1] == 66);
-        there[6] = 77;
-        CHECK(here[6] == 77);  // one memory, two addresses
-        give[0].pool = 0;
-        CHECK(NVN(MemoryPoolMapVirtual, &far, 1, give) == 1 && !there[5] && there[0x10000 / 4 + 1] == 66 && here[5] == 55);
+        CHECK(NVN(CommandBufferInitialize, &commands, &device) == 1);
+        for (int turn = 0; turn < 2; turn++) {  // only commands see it: they copy out of it and into it, also across the border of two pieces
+            NVN(CommandBufferAddCommandMemory, &commands, &pool, 0xF000ull, 0x1000ull), NVN(CommandBufferBeginRecording, &commands);
+            NVN(CommandBufferCopyBufferToBuffer, &commands, there, (u64)seen, 0x10010ull, 0), NVN(CommandBufferClearBuffer, &commands, there + 24, 4ull, 77 + turn);
+            const u64 list = NVN(CommandBufferEndRecording, &commands);
+            NVN(QueueSubmitCommands, &queue, 1, &list), NVN(QueueFlush, &queue);
+            CHECK(seen[5] == (turn ? 0 : 55) && seen[0x10000 / 4 + 1] == 66 && here[6] == 77);  // one memory, two addresses; then the first piece is gone
+            give[0].pool = 0;
+            if (!turn) CHECK(NVN(MemoryPoolMapVirtual, &far, 1, give) == 1 && here[5] == 55);
+        }
         NVN(MemoryPoolFinalize, &far);
         CHECK(!svc_unmap_physical(near, 0x40000, 0, 0, 0, 0, 0) && !svc_map_physical(near, 0x40000, 0, 0, 0, 0, 0) && !here[5]);  // given back: zero again
         CHECK(!svc_unmap_physical(near, 0x40000, 0, 0, 0, 0, 0));
@@ -706,6 +712,8 @@ static void graphics(void) {
     u64 frame = 0;
     CHECK(!latest_frame(&frame, layer.space[0]) && frame == 12);
 }
+#include "guest_drawing.c"
+
 // setjmp and longjmp: out of deep recursion, again and again, with one place inside another, and with what registers held before
 typedef u64 Place[32];
 __attribute__((noinline)) void leave_place(Place p) { extern int setjmp(Place) __attribute__((returns_twice)); volatile u64 room[8]; room[0] = setjmp(p); checks++; }
@@ -774,6 +782,12 @@ EXPORT void nnMain(u64 test) {
     u64 o[2];
     CHECK(started == 107);  // the SDK's constructor before ours
     if (test == 6) use_tls(0);
+    if (test == 20) {
+        drawing();
+        print("guest checks: ", checks);
+        print("guest failures: ", failures);
+        return;
+    }
     memory();
     svc_connect(0, (u64)"sm:", 0, 0, 0, 0, o);
     session = (u32)o[0];

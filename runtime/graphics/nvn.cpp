@@ -1,4 +1,4 @@
-// NVN functions by name, the display (nn::vi), and what runs command lists without a graphics card. See graphics.hpp.
+// NVN functions by name, the display (nn::vi), and the commands that need no graphics card. See graphics.hpp.
 #include <time.h>
 
 #include <atomic>
@@ -6,9 +6,11 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "../core/core.hpp"
 #include "graphics.hpp"
+#include "vulkan.hpp"
 extern "C" {
 #include "nvn/nvn.h"
 #include "nvn/rqueue.h"
@@ -45,7 +47,8 @@ void device_info(const uint64_t *x) {  // (device, which, int *out)
 }
 
 void shaders(const uint64_t *x) {  // (program, count, data)
-    const NvnProgram *p = HOST(NvnProgram, x[0]);
+    NvnProgram *p = HOST(NvnProgram, x[0]);
+    vulkan_program(p);
     for (int i = 0; i < 6; i++) {
         const NvnShaderStage &s = p->stages[i];
         if (!(p->stage_mask >> i & 1)) continue;
@@ -63,6 +66,15 @@ void shaders(const uint64_t *x) {  // (program, count, data)
                     if (LD32(from + k * 4)) list += b;
                 }
                 LOG("[nvn]   %s:%s\n", from != s.code_addr ? "control" : "header", list.c_str());
+            }
+            if (i == 5) {
+                std::string list;
+                for (int k = 0x6F0; k < 0x8A0; k += 4) {  // (where LASRecomp's SDK has the constants' place and size, and the size of a group)
+                    char b[24];
+                    std::snprintf(b, sizeof b, " %x:%x", k, control[k / 4]);
+                    if (control[k / 4]) list += b;
+                }
+                LOG("[nvn]   control, further on:%s\n", list.c_str());
             }
         }
         // How much may be read: up to the constants behind it, if that is where they are, and never past the mapped memory.
@@ -175,17 +187,20 @@ void pool_begins(Cpu *c) {
         LOG("[nvn] memory pool without memory: %llu KB, flags %#x, at %llx\n", (unsigned long long)p->size >> 10, p->flags, (unsigned long long)p->storage);
         p->flags |= kVirtual;
         g_virtual_pools++;
+    } else {
+        vulkan_memory(p->storage, p->size);
     }
     std::lock_guard l(g_lock);
     g_pools[pool] = p;
 }
 void pool_ends(Cpu *c) {
     static const HostFn original = theirs("nvnMemoryPoolFinalize");
+    const NvnPool *p = HOST(NvnPool, c->x[0]);
+    if (p && p->flags & kVirtual) memory_release(p->storage, p->size);
+    else if (p) vulkan_memory_gone(p->storage);
     {
         std::lock_guard l(g_lock);
         g_pools.erase(c->x[0]);
-        const NvnPool *p = HOST(NvnPool, c->x[0]);
-        if (p && p->flags & kVirtual) memory_release(p->storage, p->size);
     }
     original(c);
 }
@@ -276,12 +291,26 @@ template <int kWhat> void none(Cpu *c) {  // a list that the runtime leaves empt
 
 // ---- running command lists
 std::atomic<uint64_t> g_most[4][6];  // the most places in use, by kind and stage
+void count_places(const CmdRec *r) {  // (stage, first, how many)
+    const uint64_t *x = r->x;
+    int kind = 3;
+    if (r->op == CMD_BIND_TEXTURES) kind = 0;
+    else if (r->op == CMD_BIND_IMAGES) kind = 1;
+    else if (r->op == CMD_BIND_STORAGE_BUFFERS) kind = 2;
+    else if (r->op != CMD_BIND_UNIFORM_BUFFERS) return;
+    std::atomic<uint64_t> &most = g_most[kind][std::min<uint64_t>(x[0], 5)];
+    for (uint64_t now = most, end = x[1] + x[2]; now < end && !most.compare_exchange_weak(now, end);) {}
+}
+
+// What a list does that the processor sees: at once without a graphics card, else once the card has done everything before it.
+void at_its_turn(std::function<void()> f) { vulkan_on() ? vulkan_later(std::move(f)) : f(); }
 void run_list(uint64_t at, int depth) {
     while (at) {
         const auto *r = reinterpret_cast<const CmdRec *>(at);
         const uint64_t *x = r->x;
         if (r->op >= CMD_COUNT || (r->size < sizeof(CmdRec) && r->op != CMD_END)) FATAL("a command list is damaged: command %u, %u bytes\n", r->op, r->size);
         g_command[r->op].fetch_add(1, std::memory_order_relaxed);
+        count_places(r);
         switch (r->op) {
         case CMD_END: return;
         case CMD_JUMP: at = x[0]; continue;
@@ -289,37 +318,40 @@ void run_list(uint64_t at, int depth) {
             if (depth < 8)
                 for (uint64_t i = 0; i < x[0]; i++) run_list(reinterpret_cast<const uint64_t *>(r->extra)[i], depth + 1);
             break;
-        case CMD_UPDATE_UNIFORM_BUFFER:  // (buffer, size, offset, bytes, data)
-            std::memcpy(reinterpret_cast<void *>(x[0] + x[2]), r->extra, x[3]);
-            break;
-        case CMD_COPY_BUFFER_TO_BUFFER:  // (from, to, bytes, flags)
-            std::memmove(reinterpret_cast<void *>(x[1]), reinterpret_cast<const void *>(x[0]), x[2]);
-            break;
-        case CMD_CLEAR_BUFFER:  // (buffer, bytes, value)
-            for (uint64_t i = 0; i + 4 <= x[1]; i += 4) ST32(x[0] + i, uint32_t(x[2]));
-            break;
         case CMD_REPORT_COUNTER:  // (which, buffer): a value and the time, in the clock of the Switch's graphics processor (614.4 MHz)
-            ST64(x[1], 0), ST64(x[1] + 8, uint64_t(static_cast<unsigned __int128>(plat_now_ns()) * 384 / 625));
+            at_its_turn([x] { ST64(x[1], 0), ST64(x[1] + 8, uint64_t(static_cast<unsigned __int128>(plat_now_ns()) * 384 / 625)); });
             break;
-        case CMD_SIGNAL_EVENT: {  // (event, mode, place, flags, value), as far as is known: nothing public describes it
-            static std::atomic<int> shown;
-            if (shown++ < 4)
-                LOG("[nvn] signal event %llx: %llx %llx %llx %llx %llx\n", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2], (unsigned long long)x[3],
-                    (unsigned long long)x[4], (unsigned long long)x[5]);
-            ST32(LD64(x[0]), uint32_t(x[4]));
+        case CMD_SIGNAL_EVENT:  // (event, mode, place, flags, value), as far as is known: nothing public describes it
+            at_its_turn([x] { ST32(LD64(x[0]), uint32_t(x[4])); });
             break;
-        }
-        case CMD_BIND_TEXTURES: case CMD_BIND_IMAGES: case CMD_BIND_STORAGE_BUFFERS: case CMD_BIND_UNIFORM_BUFFERS: {  // (stage, first, how many)
-            const int kind = r->op == CMD_BIND_TEXTURES ? 0 : r->op == CMD_BIND_IMAGES ? 1 : r->op == CMD_BIND_STORAGE_BUFFERS ? 2 : 3;
-            std::atomic<uint64_t> &most = g_most[kind][std::min<uint64_t>(x[0], 5)];
-            for (uint64_t now = most, end = x[1] + x[2]; now < end && !most.compare_exchange_weak(now, end);) {}
-            static std::atomic<int> shown;
-            if (kind == 1 && x[2] && shown++ < 4) LOG("[nvn] an image is bound: stage %llu, place %llu, number %llx\n", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)LD64(uint64_t(r->extra)));
-            break;
-        }
-        default: break;  // pictures: counted only
+        default:
+            if (vulkan_command(r)) break;
+            // Without a graphics card, only what happens to memory
+            if (r->op == CMD_UPDATE_UNIFORM_BUFFER) memory_copy(x[0] + x[2], uint64_t(r->extra), x[3]);  // (buffer, size, offset, bytes, data)
+            if (r->op == CMD_COPY_BUFFER_TO_BUFFER) memory_copy(x[1], x[0], x[2]);                        // (from, to, bytes, flags)
+            if (r->op == CMD_CLEAR_BUFFER)                                                                // (buffer, bytes, value)
+                for (uint64_t i = 0; i + 4 <= x[1]; i += 4) memory_copy(x[0] + i, uint64_t(&x[2]), 4);
         }
         at += r->size;
+    }
+}
+
+// Pictures of the frames shown: the first one, and then one every so many seconds.
+std::string g_pictures;
+double g_every = 10;
+void keep_picture(NvnTexture *t, uint64_t now) {  // (under the display's lock)
+    static uint64_t next = 0;
+    static unsigned n = 0;
+    if (g_pictures.empty() || now < next || n >= 60) return;
+    next = now + uint64_t(g_every * 1e9);
+    std::vector<uint8_t> rgb;
+    if (!vulkan_picture(t, rgb)) return;
+    char name[40];
+    std::snprintf(name, sizeof name, "/frame-%06llu.ppm", (unsigned long long)g_frames.load() + 1);
+    if (FILE *f = std::fopen((g_pictures + name).c_str(), "wb")) {
+        std::fprintf(f, "P6\n%u %u\n255\n", t->width, t->height);
+        std::fwrite(rgb.data(), 1, rgb.size(), f);
+        std::fclose(f), n++;
     }
 }
 }  // namespace
@@ -353,6 +385,7 @@ uint64_t graphics_function(std::string_view s) {
 }
 
 void graphics_folder(const char *folder) { shader_folder(folder); }
+void graphics_pictures(const char *folder, double every) { g_pictures = folder, g_every = every; }
 
 void graphics_report() {
     std::unique_lock l(g_lock, std::try_to_lock);
@@ -365,7 +398,7 @@ void graphics_report() {
     for (int k = 0; k < 4; k++)
         LOG("[nvn] places used for %s, by stage: %llu %llu %llu %llu %llu %llu\n", k == 0 ? "textures" : k == 1 ? "images" : k == 2 ? "storage buffers" : "uniform buffers", (unsigned long long)g_most[k][0],
             (unsigned long long)g_most[k][1], (unsigned long long)g_most[k][2], (unsigned long long)g_most[k][3], (unsigned long long)g_most[k][4], (unsigned long long)g_most[k][5]);
-    LOG("[nvn] %llu command lists run, %llu frames shown (nothing is drawn yet)", (unsigned long long)g_lists.load(), (unsigned long long)frames);
+    LOG("[nvn] %llu command lists run, %llu frames shown%s", (unsigned long long)g_lists.load(), (unsigned long long)frames, vulkan_on() ? "" : " (nothing is drawn)");
     if (frames > 1) LOG(", %.1f frames a second", double(frames - 1) * 1e9 / double(g_last_frame - g_first_frame));
     LOG("\n");
     if (g_no_address) LOG("[nvn] ATTENTION: %u copies without an address were left out\n", g_no_address.load());
@@ -389,6 +422,7 @@ void graphics_report() {
     for (const auto &[f, n] : g_textures.targets) s += " " + std::to_string(f) + "x" + std::to_string(n);
     if (!s.empty()) LOG("[nvn] texture kinds (NVN's number x how often):%s\n", s.c_str());
     l.unlock();
+    vulkan_report();
     shader_report();
 }
 }  // namespace nx
@@ -397,12 +431,19 @@ void graphics_report() {
 using namespace nx;
 extern "C" {
 void backend_init(void) {}
-void backend_execute(uint64_t list) { g_lists++, run_list(list, 0); }
+void backend_execute(uint64_t list) {
+    g_lists++;
+    const bool drawing = vulkan_on();
+    if (drawing) vulkan_begin();
+    run_list(list, 0);
+    if (drawing) vulkan_end();
+}
 void backend_present(NvnTexture *t) {  // waits for the display's next turn: 60 a second, or every `interval`th
     constexpr uint64_t kFrame = 16666667;
     static std::mutex lock;
     static uint64_t next = 0;
     std::unique_lock l(lock);
+    keep_picture(t, plat_now_ns());
     const uint64_t now = plat_now_ns();
     next = std::max(next + kFrame * uint64_t(std::clamp(g_interval.load(), 0, 4)), now);
     const timespec until = {time_t(next / 1000000000), long(next % 1000000000)};
@@ -411,10 +452,10 @@ void backend_present(NvnTexture *t) {  // waits for the display's next turn: 60 
     g_last_frame = plat_now_ns();
     if (!g_frames++) {
         g_first_frame = g_last_frame.load();
-        LOG("[nvn] first frame shown: %u x %u, format %u (nothing is drawn yet)\n", t ? t->width : 0, t ? t->height : 0, t ? t->format : 0);
+        LOG("[nvn] first frame shown: %u x %u, format %u\n", t ? t->width : 0, t ? t->height : 0, t ? t->format : 0);
     }
 }
-void backend_texture_destroyed(NvnTexture *) {}
+void backend_texture_destroyed(NvnTexture *t) { vulkan_texture_gone(t); }
 void backend_texture_view_format(NvnTexture *t, uint32_t format) {
     std::lock_guard l(g_lock);
     g_view_formats[{t->format, format}]++;

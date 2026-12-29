@@ -12,6 +12,7 @@
 #include <set>
 
 #include "../graphics/graphics.hpp"
+#include "../graphics/vulkan.hpp"
 #include "../services/files.hpp"
 #include "core.hpp"
 
@@ -93,7 +94,9 @@ int run(int argc, char **argv) {
     int seconds = 60;
     uint64_t test = 0;  // what the test program is to do at its end: the second argument of nn::init::Start, unused by the console
     std::vector<const char *> files;
-    const char *romfs = nullptr, *saves = "saves";
+    const char *romfs = nullptr, *saves = "saves", *pictures = nullptr;
+    VulkanOptions draw;
+    int every = 10;
     for (int i = 1; i < argc; i++) {
         const std::string_view a = argv[i];
         auto number = [&](std::string_view key, auto &to) {
@@ -106,7 +109,13 @@ int run(int argc, char **argv) {
             continue;
         if (a.starts_with("--romfs=")) { romfs = argv[i] + 8; continue; }
         if (a.starts_with("--saves=")) { saves = argv[i] + 8; continue; }
-        if (a.starts_with("--shaders=")) { graphics_folder(argv[i] + 10); continue; }
+        if (a.starts_with("--shaders=")) { graphics_folder(argv[i] + 10), draw.folder = std::string(argv[i] + 10) + "/compiled"; continue; }
+        if (a.starts_with("--pictures=")) { pictures = argv[i] + 11; continue; }
+        if (number("--every=", every)) continue;
+        if (a == "--draw=no") { draw.draw = false; continue; }
+        if (a == "--draw=software") { draw.software = true; continue; }  // also without a graphics card
+        if (a == "--draw=checked") { draw.software = draw.validate = true; continue; }
+        if (a == "--draw=copied") { draw.software = draw.validate = true, draw.import = false; continue; }
         files.push_back(argv[i]);
     }
     if (files.size() != rt_module_count) throw LoadError("want one file for each module: " + std::to_string(rt_module_count));
@@ -115,6 +124,8 @@ int run(int argc, char **argv) {
         const Module &m = g_loader.load(t.name, contents(files[i]), t.base, t.build_id);
         if (m.size != t.size) throw LoadError(m.name + ": size differs from the generator's");
     }
+    vulkan_options(draw);
+    if (pictures) graphics_pictures(pictures, every);
     const LinkReport report = g_loader.link(host_symbol);
     for (const std::string &u : report.unresolved) LOG("[start] nothing provides %s\n", u.c_str());
     memory_init();

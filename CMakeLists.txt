@@ -27,7 +27,7 @@ add_test(NAME game_check COMMAND ${Python3_EXECUTABLE} tests/game/run_game.py ma
          renderer=${CMAKE_BINARY_DIR}/two_modules/renderer.nro --out ${CMAKE_BINARY_DIR}/game_check WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 # Shader instructions, run by Vulkan.
 add_test(NAME shaders COMMAND ${Python3_EXECUTABLE} tests/graphics/run_shaders.py --build ${CMAKE_BINARY_DIR}/shaders WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-# The runtime with a test program, then the same through the two commands that a real game goes through.
+# The runtime with a test program (it draws, too: with any Vulkan driver and the validation layer), then the same through the two commands that a real game goes through.
 add_test(NAME runtime COMMAND ${Python3_EXECUTABLE} tests/runtime/run_runtime.py --build ${CMAKE_BINARY_DIR}/runtime_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set(stand_in main=${CMAKE_BINARY_DIR}/runtime_test/main.nso sdk=${CMAKE_BINARY_DIR}/runtime_test/sdk.nso
     plugin=${CMAKE_BINARY_DIR}/runtime_test/plugin.nso --out ${CMAKE_BINARY_DIR}/start_check)

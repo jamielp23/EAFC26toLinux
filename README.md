@@ -3,9 +3,9 @@
 Can the Nintendo Switch version of EA SPORTS FC 26 be recompiled into a native x86-64 Linux program, with the Steam Deck as
 the main target?
 
-**Status: early development. There is no playable program, and it is not yet known whether one is possible.** A scan of the whole
-executable found nothing that rules it out. The recompiler and the module loader work on test programs; the game's own code has not
-been through them yet. Start with the
+**Status: early development. There is no playable program, and it is not yet known whether one is possible.** The game's
+own code is recompiled, starts and runs its main loop at 30 frames a second on a desktop PC, so far without a window or sound. Drawing with
+Vulkan works on a test program; the game has not been tried with it yet. Start with the
 [feasibility report](docs/FC26_FEASIBILITY_REPORT.md), then the [roadmap](docs/ROADMAP.md).
 
 | Document | Contents |
@@ -37,7 +37,7 @@ No game file belongs in this repository: not the NSPs, nothing extracted from th
 | `recompiler/jump_tables.py` | Finds the targets of computed jumps |
 | `runtime/loader/` | Loads and links the modules at run time (C++20) |
 | `runtime/core/` | Memory, calls, thread-local variables and start-up; uses LASRecomp's kernel, unchanged |
-| `runtime/graphics/` | NVN and the display: takes the game's command lists and translates its shaders; draws nothing yet |
+| `runtime/graphics/` | NVN and the display: takes the game's command lists, translates its shaders and draws with Vulkan 1.3; no window yet |
 | `runtime/services/` | System services that LASRecomp's versions do not fit |
 
 ## Checking the recompiled game
@@ -54,7 +54,8 @@ game's code and must not be shared, except `report.json` and `start-report.txt`.
 
 ## Tests
 
-On x86-64 Linux with AVX2, with clang, lld, CMake, Ninja and the Python packages `lz4`, `capstone` and `unicorn`:
+On x86-64 Linux with AVX2, with clang, lld, CMake, Ninja the Python packages `lz4`, `capstone` and `unicorn`, and for the graphics
+`glslang-tools`, `spirv-tools`, `libvulkan-dev`, `mesa-vulkan-drivers` and `vulkan-validationlayers` (Ubuntu's names; no graphics card is needed):
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && cmake --build build && ctest --test-dir build -j4 --output-on-failure

@@ -25,13 +25,15 @@ One of them, `.nrr`, begins with a dot, so file managers hide it: check that it 
 In Desktop Mode, open Konsole:
 
 ```bash
-podman run -it --name fc26 -v "$HOME/fc26:/work" -w /work docker.io/library/ubuntu:24.04 bash
+podman run -it --name fc26-gpu --device /dev/dri -v "$HOME/fc26:/work" -w /work docker.io/library/ubuntu:24.04 bash
 ```
 
-The prompt now begins with `root@`. That is the container; it sees only the folder `fc26`.
+The prompt now begins with `root@`. That is the container; it sees only the folder `fc26` and, because of `--device /dev/dri`, the graphics
+card. A container cannot be given the card later. If you have an older one named `fc26`, make this new one beside it: everything that was
+built is in the folder `fc26` and is used again, so only the next command is needed, not the two after it.
 
 ```bash
-apt update && apt install -y git clang lld python3-venv glslang-tools spirv-tools
+apt update && apt install -y git clang lld python3-venv glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
 ```
 
 ```bash
@@ -57,7 +59,7 @@ says why.
 ## 4. Result
 
 `fc26/project/generated/game/report.json`. It holds counts, times, addresses and register values. **Do not share anything else from
-that folder** (except `start-report.txt`, see below): it is made from the game's code.
+that folder** (except `start-report.txt` and, if you like, the sheet of pictures, see below): it is made from the game's code.
 
 ## 5. First start of the game
 
@@ -67,21 +69,30 @@ After the check above has compiled everything:
 .venv/bin/python tests/game/start_game.py ../game
 ```
 
-This starts the translated game for at most a minute. No window opens: it is expected to stop early, and the result says where.
+This starts the translated game for at most a minute (`--seconds=180`: three). No window opens. The game is drawn all the same, and a picture is kept every
+ten seconds: `generated/game/pictures/sheet.png` shows them all, small. They are pictures of the game, so they stay on your computer unless you decide to share them.
 The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions, services and game files,
 addresses, counts, and what the game itself prints. After a crash it also names the operation
 that crashed and where its address came from: `[place]` lines near the top, at most eight single operations of the game's code.
 `[look]` lines, at most eight more, do the same for a graphics command without an address. Game files are only read. Saves go to `generated/game/saves`.
 
 The game's shaders are translated on the way, to `generated/game/shaders`, and checked if `glslang-tools` and `spirv-tools` are installed
-(only the counts and the compiler's messages reach the report). **Do not share that folder.** Nothing is drawn yet.
+(only the counts and the compiler's messages reach the report). **Do not share that folder.** The first start with drawing takes
+longer to get going, because each shader is compiled once.
+
+| Added to the command | What it does |
+|---|---|
+| `--draw=no` | Draws nothing, as before |
+| `--draw=checked` | Lets Vulkan's validation layer look over every step. Slower |
+| `--draw=copied` | The same, and copies the game's memory for each use instead of using it in place. Very slow |
+| `--every=2` | A picture every two seconds (at most 60) |
 
 ## Later
 
 To go back into the container after closing it, and to get a newer version of the project:
 
 ```bash
-podman start -ai fc26
+podman start -ai fc26-gpu
 ```
 
 ```bash

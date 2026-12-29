@@ -9,7 +9,7 @@ LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
        'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp',
-       'graphics/nvn.cpp', 'graphics/shaders.cpp']
+       'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/vulkan.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
     [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]
 
@@ -18,9 +18,17 @@ def view(to, guest):
     return f'{{ extern void nx_view_read(NvnTextureView *, uint64_t); nx_view_read({to}, {guest}); }}'
 
 
+ONE_OLD = '''
+    Snap s = snap(c);
+    CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
+    r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
+    memcpy(r->extra, &s.x[3], 8);
+'''
+ONE = ONE_OLD.replace('r->x[2] = 1;', 'r->x[2] = 1; r->x[6] = %d;')
 # Corrections to LASRecomp's code. They go into a copy in the build folder: reference/ stays as it is. The text must be found exactly once.
 with open(os.path.join(ROOT, 'runtime', 'graphics', 'maxwell_extra.inc')) as _f:
     EXTRA = _f.read()
+LDG = 'OPM(0xeed0000000000000ull, 0xfff8000000000000ull) || OPM(0xeed8000000000000ull, 0xfff8000000000000ull)'
 CORRECTIONS = {'kernel.c': [(
     # svcWaitProcessWideKeyAtomic gave up the mutex before it marked the key as waited for. The SDK only signals a key with that mark, so a
     # signal in between was never sent, and the thread slept for ever. The console's kernel marks the key first.
@@ -31,13 +39,25 @@ CORRECTIONS = {'kernel.c': [(
     'nvn/cmdbuf.c': [('memcpy(&rt.views[i], (void *)(uintptr_t)views[i], sizeof(NvnTextureView));', view('&rt.views[i]', 'views[i]')),
                      ('memcpy(&rt.dview, (void *)(uintptr_t)s.x[5], sizeof(NvnTextureView));', view('&rt.dview', 's.x[5]')),
                      ('memcpy(&ct.view, (void *)(uintptr_t)s.x[2], sizeof ct.view);', view('&ct.view', 's.x[2]')),
-                     ('memcpy(&t->view, (void *)(uintptr_t)view, sizeof t->view);', view('&t->view', 'view'))],
+                     ('memcpy(&t->view, (void *)(uintptr_t)view, sizeof t->view);', view('&t->view', 'view')),
+                     # Textures and samplers bound apart from each other have places of their own (x[6]: 1 a texture, 2 a sampler)
+                     ('NVN(nvnCommandBufferBindSeparateTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }',
+                      'NVN(nvnCommandBufferBindSeparateTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8)->x[6] = 1; }'),
+                     ('NVN(nvnCommandBufferBindSeparateSamplers) { (void)c; }', 'NVN(nvnCommandBufferBindSeparateSamplers) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8)->x[6] = 2; }'),
+                     ('NVN(nvnCommandBufferBindTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }',
+                      'NVN(nvnCommandBufferBindTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8)->x[6] = 0; }'),
+                     *[(f'NVN(nvnCommandBufferBind{n}) {{{old}}}', f'NVN(nvnCommandBufferBind{n}) {{{ONE % k}}}') for n, old, k in
+                       (('Texture', ONE_OLD, 0), ('SeparateTexture', ONE_OLD, 1), ('SeparateSampler', ' (void)c; ', 2))]],
     # Shader instructions that the translator lacks (graphics/maxwell_extra.inc)
     'nvn/maxwell/translate.c': [
         ('    bool fail;\n    bool branchy;', '    uint32_t x_float, x_whole, x_image, x_raw, x_atomic;  // by kind of view: descriptor arrays in use\n'
-         '    bool x_sampler, x_compare, x_shared, x_vote;\n    bool fail;\n    bool branchy;'),
-        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
+         '    bool x_sampler, x_compare, x_shared, x_vote, x_memory, x_memory_store;\n    bool fail;\n    bool branchy;'),
+        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_RANGES 17\n#define X_RANGES_MOST 32\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
+        ('        if (bits(w, 40, 1)) fail(c, "bfe brev");\n        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", R(a), bv);',
+         '        char rv[80];\n        if (bits(w, 40, 1) && !c->glsl) fail(c, "bfe brev");\n        sprintf(rv, bits(w, 40, 1) ? "bitfieldReverse(%s)" : "%s", R(a));\n'
+         '        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", rv, bv);'),
         ('    if (bindless) { fail(c, "bindless tex"); return; }', '    if (bindless) { x_texture(c, w, false); return; }'),
+        ('    } else if (%s) {' % LDG, '    } else if (c->glsl && (%s)) {\n        x_memory(c, w);\n    } else if (%s) {' % (LDG, LDG)),
         ('    } else {\n        fail(c, "unknown instruction', '    } else if (!c->glsl || !x_instruction(c, w)) {\n        fail(c, "unknown instruction'),
         ('    sp(&s, "%s", glsl_prelude + sizeof', '    x_extensions(c, &s);\n    sp(&s, "%s", glsl_prelude + sizeof'),
         ('    sp(&s, "void main() {\\n");\n    if (stage == STAGE_VERTEX) {\n        sp(&s, "  gl_Position', '    x_declare(c, &s);\n    sp(&s, "void main() {\\n");\n    if (stage == STAGE_VERTEX) {\n        sp(&s, "  gl_Position')]}
@@ -87,4 +107,4 @@ def build(folder):
 def link(objects, out):
     with open(out + '.rsp', 'w') as f:
         f.write('\n'.join(f'"{o}"' for o in objects))
-    subprocess.run(['clang++', '-fuse-ld=lld', '@' + out + '.rsp', '-lm', '-o', out], check=True)
+    subprocess.run(['clang++', '-fuse-ld=lld', '@' + out + '.rsp', '-lm', '-lvulkan', '-o', out], check=True)

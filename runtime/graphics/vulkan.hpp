@@ -1,0 +1,38 @@
+// Draws what the game's command lists ask for, with Vulkan 1.3. Simple on purpose, because it has to be right first:
+//  - one list at a time: recorded, handed in and waited for, so all that the game sees afterwards is done;
+//  - every pass, computation and copy waits for everything before it; all images stay in the general layout;
+//  - the game's memory pools are given to the card in place, where the driver allows it, and copied for each use where not;
+//  - a texture is an image of its own, read from the game's memory at its first use. Two textures over the same memory do not see each other.
+// Whatever is left out is counted and named in the report.
+#pragma once
+#include <functional>
+#include <string>
+#include <vector>
+
+extern "C" {
+#include "nvn/nvn.h"
+}
+
+namespace nx {
+struct VulkanOptions {
+    bool draw = true, software = false;  // software: also with a driver that runs on the processor
+    bool import = true, validate = false;
+    std::string folder = "/tmp/nx-shaders";  // compiled shaders
+};
+void vulkan_options(const VulkanOptions &o);  // before the first use
+bool vulkan_on();
+
+void vulkan_memory(uint64_t at, uint64_t size);  // a memory pool begins, ends
+void vulkan_memory_gone(uint64_t at);
+void vulkan_program(NvnProgram *p);  // its shaders were set
+void vulkan_texture_gone(NvnTexture *t);
+
+// A list: begin, each command, end. false: not a command of the renderer's. `later`: to be done once the card has done what comes before.
+void vulkan_begin();
+bool vulkan_command(const CmdRec *r);
+void vulkan_later(std::function<void()> f);
+void vulkan_end();
+
+bool vulkan_picture(NvnTexture *t, std::vector<uint8_t> &rgb);  // what a texture shows, three bytes for each place
+void vulkan_report();
+}  // namespace nx

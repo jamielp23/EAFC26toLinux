@@ -161,6 +161,21 @@ def program():
     s.let(0, 0x120)
     memory(0xEF58, 14, 0, 0, -0xE), memory(0xEF58, 15, 0, 2, -0xC), memory(0xEF48, 8, 0, 5, -0x10)
     s.out('STS.U8, STS.U16, LDS.64', 8, 0x81558384, 0x1122BBCC)
+    # ATOMS at the same place: it gives back what was there
+    s.let(9, 0x11C)
+    for name, what, value, before in (('exchange', 8, 0x5A, 0x99AABBCC), ('add', 0, 7, 0x5A), ('max', 2, 0x100, 0x61), ('and', 5, 0x0F0, 0x100)):
+        s.let(13, value)
+        s.op(0xEC00, (0, 8), (8, 9), (20, 13), (28, 0), (30, 0), (52, what))
+        s.out('ATOMS ' + name, 8, before)
+    # LEA.HI: (r14:r13 << 5 >> 32) + r15, and with r14:r13 negated; BFE of a reversed word
+    s.let(13, 0xF8000001), s.let(14, 0x23), s.let(15, 0x1000)
+    s.op(0x5BDF, (0, 8), (8, 13), (20, 15), (28, 5), (39, 14))
+    s.out('LEA.HI', 8, 0x1000 + (((0x23F8000001 << 5) >> 32) & 0xFFFFFFFF))
+    s.op(0x5BDF, (0, 8), (8, 13), (20, 15), (28, 5), (37, 1), (39, 14))
+    s.out('LEA.HI negated', 8, (0x1000 + ((-0x23F8000001 & 0xFFFFFFFFFFFFFFFF) >> 27)) & 0xFFFFFFFF)
+    s.let(15, 4 | 8 << 8)
+    s.op(0x5C00, (0, 8), (8, 13), (20, 15), (40, 1))
+    s.out('BFE.BREV', 8, int(f'{0xF8000001:032b}'[::-1], 2) >> 4 & 0xFF)
 
     return s
 

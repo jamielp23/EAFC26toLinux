@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(ROOT, 'tests', 'support'), os.path.join(ROOT, 'tests', 'game'), os.path.join(ROOT, 'recompiler')]
 import check_shaders  # noqa: E402
+import draw_shaders  # noqa: E402
 import find_fault  # noqa: E402
 import generate  # noqa: E402
 import run_game  # noqa: E402
@@ -49,13 +50,15 @@ def main():
 
     def compile_guest(so, source, options):
         subprocess.run(['clang', '--target=aarch64-linux-gnu', '-mcpu=cortex-a57', '-mno-outline-atomics', '-O2', '-fPIC', '-shared', '-ffreestanding', '-nostdlib',
-                        '-fno-stack-protector', '-fvisibility=hidden', '-w', '-fuse-ld=lld', '-Wl,-z,separate-loadable-segments,-z,max-page-size=0x1000',
+                        '-I', build, '-fno-stack-protector', '-fvisibility=hidden', '-w', '-fuse-ld=lld', '-Wl,-z,separate-loadable-segments,-z,max-page-size=0x1000',
                         *options, os.path.join(HERE, source + '.c'), '-o', so], check=True)
         with open(so, 'rb') as f:
             return f.read()
     romfs, saves = os.path.join(build, 'romfs'), os.path.join(build, 'saves')
     for folder in ('some/folder', '.nrr'):
         os.makedirs(os.path.join(romfs, folder), exist_ok=True)
+    with open(os.path.join(build, 'draw_shaders.h'), 'w') as f:
+        f.write(draw_shaders.header())
     for name, source in MODULES:
         so = os.path.join(build, name + '.so')
         elf = compile_guest(so, source, [])
@@ -144,7 +147,7 @@ def main():
         print(f'ok: {what}' + (f', {len(results)} times' if times else ''))
         return r
     r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
-            r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 3 different ones, 2 translated', r'places in c2 for comp SUST: 1c\n', r'places used for textures, by stage: 0 5 0 0 0 0\n', r'places used for images, by stage: 0 0 0 0 0 1\n', r'an image is bound: stage 5, place 0, number 80\n', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction dc380', r'geom: 1 different ones, 0 translated',
+            r'command draw: 200\n', r'3 command lists run, 12 frames shown \(nothing is drawn\)', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 3 different ones, 2 translated', r'places in c2 for comp SUST: 1c\n', r'places used for textures, by stage: 0 5 0 0 0 0\n', r'places used for images, by stage: 0 0 0 0 0 1\n', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction dc380', r'geom: 1 different ones, 0 translated',
             r'not translated, 1 times: cset\n', r'1 virtual memory pools, 2 pieces given memory, 1 without', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=10)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
@@ -196,6 +199,23 @@ def main():
         print('FAILED: who asked for a copy without an address')
     run('longjmp to a function that has returned', ['--test=14'], 3, r'\[end\] longjmp to a place that is not known')
     run('virtual memory from nowhere', ['--test=12'], 3, r'does not fit [0-9a-f]+: pool 1234, 0 -> 0, 10000 bytes', r'\[end\] a request for virtual graphics memory')
+    # The graphics: once with the program's memory used in place, once with copies of it
+    for way in ('checked', 'copied'):
+        drawn = os.path.join(build, 'drawn-' + way)
+        shutil.rmtree(drawn, ignore_errors=True)
+        os.makedirs(drawn)
+        r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 1 computations', 'ExitProcess',
+                r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000')
+        name = os.path.join(drawn, 'frame-000001.ppm')
+        if not r or not os.path.exists(name):
+            bad += 1
+            print('FAILED: no picture')
+        else:
+            with open(name, 'rb') as f:
+                data = f.read()
+            if data[:13] != b'P6\n64 32\n255\n' or data[13:16] != b'\xff\0\0' or data[-3:] != b'\0\0\xff':
+                bad += 1
+                print('FAILED: the picture', data[:20], data[-3:])
     run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
     run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[end\] still running after 2 seconds')

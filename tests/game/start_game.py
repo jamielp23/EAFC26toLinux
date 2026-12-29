@@ -3,7 +3,8 @@
 Run tests/game/run_game.py first: this uses what it compiled. Example:
     .venv/bin/python tests/game/start_game.py ../game
 It builds the runtime (seconds), links it with the game's code and runs that for at most a minute. No window opens yet. The result is
-generated/<folder>/start-report.txt: names of functions and services, addresses and counts, and what the game itself prints.
+generated/<folder>/start-report.txt: names of functions and services, addresses and counts, and what the game itself prints. Pictures of what the
+game shows are in generated/<folder>/pictures, all of them small on one sheet, sheet.png.
 """
 import argparse
 import json
@@ -18,6 +19,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support'), os.path.jo
 import check_shaders  # noqa: E402
 import find_fault  # noqa: E402
 import generate  # noqa: E402
+import pictures  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
 
@@ -44,6 +46,15 @@ def translate_again(modules, paths, out):
     _objects, compiled, _cpu, failed, _remedies = run_game.compile_all(out, jobs, names, [])
     os.replace(marker + '.new', marker)
     run_game.say(f'  {compiled} files compiled' + (f', {len(failed)} of them failed' if failed else ''))
+
+
+def card():
+    """What can be seen of the graphics card from here: a container has to be given it."""
+    try:
+        found = sorted(f for f in os.listdir('/dev/dri') if f.startswith(('card', 'render')))
+    except OSError:
+        return '[vulkan] there is no /dev/dri: the container was made without --device /dev/dri, or there is no graphics card'
+    return '[vulkan] /dev/dri: ' + ', '.join(f'{f} ({"may be used" if os.access("/dev/dri/" + f, os.R_OK | os.W_OK) else "may not be used"})' for f in found)
 
 
 def main():
@@ -74,13 +85,17 @@ def main():
     missing = [f for f in code if not os.path.isfile(os.path.join(out, f + '.o'))]
     if not code or missing:
         sys.exit(f'{len(missing) or "All"} compiled files are missing. Run tests/game/run_game.py first.')
+    if not os.path.isfile('/usr/include/vulkan/vulkan.h'):
+        sys.exit('Vulkan is missing. In the container: apt install -y libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers glslang-tools spirv-tools')
     run_game.say('1/3 Building the runtime')
     host = runtime_build.build(os.path.join(out, 'runtime'))
     run_game.say('2/3 Linking it with the game (this can take a minute)')
     program = os.path.join(out, 'start')
     runtime_build.link([os.path.join(out, f + '.o') for f in sorted(code)] + host, program)
     run_game.say(f'3/3 Starting the game, for at most {a.seconds} seconds')
-    files = ['--saves=' + os.path.join(out, 'saves'), '--shaders=' + os.path.join(out, 'shaders')]
+    seen = os.path.join(out, 'pictures')
+    pictures.empty(seen)
+    files = ['--saves=' + os.path.join(out, 'saves'), '--shaders=' + os.path.join(out, 'shaders'), '--pictures=' + seen]
     if romfs:
         files.append('--romfs=' + os.path.abspath(romfs))
     else:
@@ -100,6 +115,7 @@ def main():
         run_game.say('  Something went wrong: looking for the place (this can take a minute)')
     fault = find_fault.looked(lines, out) + find_fault.summary(lines, program, out)
     with open(os.path.join(out, 'modules.json')) as f:
+        shaders += [card(), f'[start] {pictures.finish(seen)} pictures of frames kept']
         shaders.append(f"[start] setjmp is marked in {sum(m['stats'].get('setjmp', 0) for m in json.load(f))} places")
     kept = lines if len(lines) <= FIRST + LAST else lines[:FIRST] + [f'... {len(lines) - FIRST - LAST} lines left out ...'] + lines[-LAST:]
     report = os.path.join(out, 'start-report.txt')
@@ -108,6 +124,8 @@ def main():
     end = [x for x in lines if x.startswith(('[end]', '[fatal] '))]
     run_game.say('  ' + (end[-1] if end else f'the program {ended} without a message'))
     run_game.say(f'Finished. The report: {report}')
+    if os.path.isfile(os.path.join(seen, 'sheet.png')):
+        run_game.say(f'What the game showed: {os.path.join(seen, "sheet.png")} (stays on this computer unless you share it)')
 
 
 if __name__ == '__main__':
