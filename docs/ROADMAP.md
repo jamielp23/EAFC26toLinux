@@ -70,8 +70,12 @@ Milestone 6: find out what the loading screen waits for.
   pressed at given times (`--press`).
 - Confirmed: with a controller the game goes another way at the start. It set up vibration, and crashed (twenty-second start) because `hid`
   command 203 answered without the object it should return. It does now.
-- Unknown: whether that is what it waits for. The report therefore also shows a line for every ten seconds, how often each command of each
-  service was used and when last, and which functions each thread is in at the end, with the short texts that those functions use.
+- Confirmed (twenty-third start): with the controller the game runs, but stays on the same screen. The thread of its start-up sequence was inside
+  `nn::account::ShowUserSelector` in all 586 looks: it waited to open the console's window that asks which player is playing. LASRecomp's
+  event that says "a window can be opened" never came.
+- Done, on the test program: the only player of the console is chosen without a window (`runtime/services/accounts.cpp`), and windows of the
+  console are answered (`runtime/services/applets.cpp`). That player has no Nintendo Account, so everything online fails with the console's own result.
+- Unknown: what the game does after that.
 
 Next: start the game with `tests/game/start_game.py --press=...` ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
 stays there, in `generated/`, which Git ignores; only `report.json` and

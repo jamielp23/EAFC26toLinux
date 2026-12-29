@@ -8,6 +8,8 @@
 extern "C" {
 #include "ipc.h"
 Service *nx_service_new(const char *name, ServiceHandler h, void *state);
+void nx_applet_creator(Service *s, IpcReq *req, IpcResp *resp);  // applets.cpp
+uint32_t nx_ready_event();
 KSharedMem *nx_time_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle);
 }
 
@@ -87,6 +89,10 @@ void common_state(Service *s, IpcReq *req, IpcResp *resp) {
 }
 
 void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
+    if (req->cmd == 9) {  // GetLibraryAppletLaunchableEvent: a window of the console can be opened at any time
+        resp->copy_handles[resp->ncopy++] = nx_ready_event();
+        return;
+    }
     if (req->cmd != 91) return g_self_controller(s, req, resp);
     resp->copy_handles[resp->ncopy++] = new_event();  // GetAccumulatedSuspendedTickChangedEvent: this program is never suspended
 }
@@ -96,6 +102,7 @@ Service *nx_service_new(const char *name, ServiceHandler h, void *state) {
     if (!std::strcmp(name, "ISelfController")) g_self_controller = h, h = self_controller;
     if (!std::strcmp(name, "IApplicationFunctions")) g_application_functions = h, h = application_functions;
     if (!std::strcmp(name, "ICommonStateGetter")) g_common_state = h, h = common_state;
+    if (!std::strcmp(name, "ILibraryAppletCreator")) h = nx_applet_creator;
     return service_new(name, h, state);
 }
 

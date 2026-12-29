@@ -441,6 +441,78 @@ static void applet(void) {
     CHECK(!call(proxy, 1, 0, 0, NONE) && !call(out_handle, 91, 0, 0, NONE) && out_handle);
 }
 
+// Which player? First without asking, then through the console's window, as the SDK does it: objects in a domain, the events, the answer.
+static u32 domain, handle_in_domain;
+static int call_object(u32 object, u32 command, const void *in, int size, int objects_in, u32 given, Buffers b) {
+    u32 *m = (u32 *)thread_region();
+    for (int i = 0; i < 64; i++) m[i] = 0;
+    m[0] = 4 | (b.na ? 1u << 20 : 0) | (b.nb ? 1u << 24 : 0), m[1] = 12 + (size + 3) / 4 + objects_in + 4;
+    int n = 2;
+    if (b.na) address(m + n, (u64)b.a, b.na), n += 3;
+    if (b.nb) address(m + n, (u64)b.b, b.nb), n += 3;
+    n = (n + 3) & ~3;
+    m[n] = 1 | objects_in << 8 | (16 + ((size + 3) & ~3)) << 16, m[n + 1] = object;
+    n += 4;
+    m[n] = 0x49434653, m[n + 2] = command;
+    for (int i = 0; i < size; i++) ((char *)&m[n + 4])[i] = ((const char *)in)[i];
+    if (objects_in) m[n + 4 + (size + 3) / 4] = given;
+    if (svc_request(domain, 0, 0, 0, 0, 0, 0)) return ~0u;
+    handle_in_domain = m[1] >> 31 ? m[3] : 0;
+    n = 8;
+    if (m[4] == 0x4F434653 || m[8] == 0x4F434653) n = m[8] == 0x4F434653 ? 8 : 4;
+    for (int i = 0; i < 4; i++) out_data[i] = ((u64 *)&m[n + 4])[i];
+    return m[n + 2];
+}
+static u32 keep(u32 object, const void *from, u64 size) {  // an IStorage with these bytes
+    CHECK(!call_object(object, 10, &size, 8, 0, 0, NONE));
+    const u32 storage = (u32)out_data[0];
+    CHECK(!call_object(storage, 0, 0, 0, 0, 0, NONE));
+    CHECK(!call_object((u32)out_data[0], 10, (u64[]){0}, 8, 0, 0, (Buffers){.a = from, .na = size}));
+    return storage;
+}
+static void player(void) {
+    const u32 acc = get_service("acc:u0\0");
+    CHECK(!call(acc, 52, (u8[]){1}, 1, NONE) && !out_data[0] && !out_data[1]);  // nobody has an online account
+    CHECK(!call(acc, 52, (u8[]){0}, 1, NONE) && out_data[0] && out_data[1]);
+    const u64 who[2] = {out_data[0], out_data[1]};
+    CHECK(!call(acc, 1, who, 16, NONE) && (u8)out_data[0] == 1);
+    CHECK(!call(acc, 101, who, 16, NONE) && call(out_handle, 0, 0, 0, NONE) == (124 | 200 << 9));
+    CHECK(!call(acc, 103, who, 16, NONE));
+    const u32 asked = out_handle;
+    CHECK(!call(asked, 0, 0, 0, NONE) && !svc_wait(0, (u64)&out_handle, 1, 0, 0, 0, 0) && !call(asked, 2, 0, 0, NONE) && (u8)out_data[0] == 1 && call(asked, 3, 0, 0, NONE) == (124 | 200 << 9));
+
+    const u32 am = get_service("appletOE");
+    CHECK(!call(am, 0, 0, 0, NONE));
+    const u32 proxy = out_handle;
+    CHECK(!call(proxy, 1, 0, 0, NONE) && !call(out_handle, 9, 0, 0, NONE));
+    CHECK(!svc_wait(0, (u64)&out_handle, 1, 0, 0, 0, 0));  // a window can be opened now
+    CHECK(!call(proxy, 11, 0, 0, NONE));
+    domain = out_handle;
+    u32 *m = (u32 *)thread_region();
+    for (int i = 0; i < 64; i++) m[i] = 0;
+    m[0] = 5, m[1] = 8, m[4] = 0x49434653;
+    CHECK(!svc_request(domain, 0, 0, 0, 0, 0, 0) && m[8] == 1);  // ConvertCurrentObjectToDomain
+    for (int way = 0; way < 3; way++) {  // choose one; make sure of an online account; a window that is not there
+        CHECK(!call_object(1, 0, (u32[]){way == 2 ? 0x17 : 0x10, 0}, 8, 0, 0, NONE));
+        const u32 window = (u32)out_data[0];
+        const u32 common[8] = {1, 0x20}, settings[0x28] = {way * 2};
+        CHECK(!call_object(window, 100, 0, 0, 1, keep(1, common, 0x20), NONE) && !call_object(window, 100, 0, 0, 1, keep(1, settings, 0xA0), NONE));
+        CHECK(!call_object(window, 0, 0, 0, 0, 0, NONE));
+        const u32 changed = handle_in_domain;
+        CHECK(changed && svc_wait(0, (u64)&changed, 1, 0, 0, 0, 0) && !call_object(window, 10, 0, 0, 0, 0, NONE) && !svc_wait(0, (u64)&changed, 1, 0, 0, 0, 0));
+        CHECK(call_object(window, 30, 0, 0, 0, 0, NONE) == (way == 2 ? 128 | 22 << 9 : 0));
+        const u32 got = call_object(window, 101, 0, 0, 0, 0, NONE);
+        if (way == 2) { CHECK(got == (128 | 2 << 9)); continue; }
+        CHECK(!got && !call_object((u32)out_data[0], 0, 0, 0, 0, 0, NONE));
+        const u32 reader = (u32)out_data[0];
+        u64 answer[3] = {~0ull};
+        CHECK(!call_object(reader, 0, 0, 0, 0, 0, NONE) && out_data[0] == 0x18);
+        CHECK(!call_object(reader, 11, (u64[]){0}, 8, 0, 0, (Buffers){.b = answer, .nb = 0x18}));
+        CHECK(way ? (u32)answer[0] == (124 | 1 << 9) && !answer[1] : !(u32)answer[0] && answer[1] == who[0] && answer[2] == who[1]);
+        CHECK(call_object(reader, 11, (u64[]){8}, 8, 0, 0, (Buffers){.b = answer, .nb = 0x18}) == (128 | 503 << 9));
+    }
+}
+
 // The controller as the SDK sees it: it is there, and A goes down once (--press).
 static void controller(void) {
     const u32 hid = get_service("hid\0\0\0\0");
@@ -829,6 +901,7 @@ EXPORT void nnMain(u64 test) {
     saves();
     applet();
     controller();
+    player();
     network();
     audio();
     graphics();

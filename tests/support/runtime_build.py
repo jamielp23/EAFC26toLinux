@@ -8,7 +8,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
-       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/controller.cpp', 'core/watch.cpp',
+       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/controller.cpp',
+       'services/applets.cpp', 'services/accounts.cpp', 'core/watch.cpp',
        'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/vulkan.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
     [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]
@@ -37,6 +38,22 @@ CORRECTIONS = {'kernel.c': [(
     # The report names the functions that a thread is in
     ('LOG("%s   frame %d: lr %llx\\n", prefix, i, (unsigned long long)*(uint64_t *)(uintptr_t)(fp + 8));',
      '{ extern const char *nx_where(uint64_t); uint64_t lr = *(uint64_t *)(uintptr_t)(fp + 8); LOG("%s   frame %d: %s\\n", prefix, i, nx_where(lr)); }')],
+    # Requests can carry objects of a domain (services/applets.cpp)
+    'ipc.c': [('for (int i = 0; i < nin; i++) req.domain_in_objs[i] = *(uint32_t *)(payload + 16 + dsize + 4 * i);',
+               '''extern void nx_object_in(int, Service *);
+            nx_object_in(0, NULL);
+            for (int i = 0; i < nin && i < 8; i++) {
+                req.domain_in_objs[i] = *(uint32_t *)(payload + 16 + dsize + 4 * i);
+                nx_object_in(i, req.domain_in_objs[i] < 256 ? sess->domain->objs[req.domain_in_objs[i]] : NULL);
+            }'''),
+              ('        target->handler(target, &req, &resp);', '''        if (!sess->domain) {
+            extern void nx_object_in(int, Service *);
+            KObject *in = req.nmove ? handle_get(req.move_handles[0]) : NULL;
+            nx_object_in(0, in && in->type == KOBJ_SESSION ? ((KSession *)in)->svc : NULL);
+        }
+        target->handler(target, &req, &resp);''')],
+    # The accounts are ours (services/accounts.cpp), and the local player has another name
+    'services/acc.c': [('SERVICE("acc:u0", acc_u0) {', 'void nx_acc_rest(Service *s, IpcReq *req, IpcResp *resp) {'), ('"Link"', '"Player"')],
     # The controller is ours, and fills the memory (services/controller.cpp)
     'services/hid_set.c': [('SERVICE("hid", hid) {', 'void nx_hid_mapped(KSharedMem *);\nvoid nx_hid_rest(Service *s, IpcReq *req, IpcResp *resp) {'),
                            ('if (!g_hid_shmem) g_hid_shmem = kernel_create_shared_memory(0x40000, NULL,', 'extern void nx_hid_mapped(KSharedMem *);\n        if (!g_hid_shmem) g_hid_shmem = kernel_create_shared_memory(0x40000, nx_hid_mapped,')],
