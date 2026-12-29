@@ -36,34 +36,52 @@ def short(line):
     return re.sub(r'(0x[0-9a-f]+|\b\d+)ull\b', r'\1', line).strip()[:160]
 
 
+def back(lines, at, wanted, steps):
+    """Goes back through the text from line `at` to the operations that made the wanted registers. Returns them and what is still wanted
+    where the function begins: its own arguments."""
+    out, jumps, slots = [], False, set()
+    for i in range(at, -1, -1):
+        line = lines[i]
+        if line.startswith('void f_'):
+            return out, {r for r in wanted if r < 8}
+        if not wanted and not slots or len(out) >= steps:
+            break
+        jumps |= line.startswith('L_')
+        perhaps = '(perhaps, there are jumps in between) ' if jumps else ''
+        call = re.search(r'\b(f_[0-9a-f]+|rt_dispatch)\(c\);', line)
+        if call:
+            if gone := sorted(r for r in wanted if r < 19):
+                out.append(f'{", ".join(f"x{r}" for r in gone)}: left by the call of {call.group(1)}')
+                wanted = wanted - set(gone)
+            continue
+        ea = re.search(r'\bea = ([^;]*);', line)
+        kept = re.search(r'ST64\(ea, c->x\[(\d+)\]\)', line)
+        if ea and kept and ea.group(1) in slots:  # (put aside on the stack)
+            slots = slots - {ea.group(1)}
+            wanted = wanted | {int(kept.group(1))}
+            out.append(perhaps + 'before: ' + short(line))
+            continue
+        made = {int(r) for r in re.findall(SET, line)}
+        if made & wanted:
+            out.append(perhaps + 'before: ' + short(line))
+            if ea and ea.group(1).startswith('c->sp '):
+                slots = slots | {ea.group(1)}
+            wanted = wanted - made | {int(r) for r in re.findall(r'c->x\[(\d+)\]', re.sub(SET, '', line))}
+    return out, set()
+
+
 def origin(lines, at):
-    """The operation in line `at` and, going back through the text, those that made the address it used."""
+    """The operation in line `at` and those that made the address it used."""
     line = lines[at]
     m = re.search(r'\bea = ([^;]*);', line)
     wanted = {int(r) for r in re.findall(r'c->x\[(\d+)\]', m.group(1) if m else line)}
     if not m:
         wanted -= {int(r) for r in re.findall(SET, line)}
-    out, jumps = ['crashed: ' + short(line)], False
-    for i in range(at - 1, -1, -1):
-        line = lines[i]
-        if not wanted or len(out) >= STEPS or line.startswith('void f_'):
-            break
-        jumps |= line.startswith('L_')
-        call = re.search(r'\b(f_[0-9a-f]+|rt_dispatch)\(c\);', line)
-        if call:
-            if gone := sorted(r for r in wanted if r < 19):
-                out.append(f'{", ".join(f"x{r}" for r in gone)}: left by the call of {call.group(1)}')
-                wanted -= set(gone)
-            continue
-        made = {int(r) for r in re.findall(SET, line)}
-        if made & wanted:
-            out.append(('(perhaps, there are jumps in between) ' if jumps else '') + 'before: ' + short(line))
-            source = re.sub(SET, '', line)
-            wanted = wanted - made | {int(r) for r in re.findall(r'c->x\[(\d+)\]', source)}
-    return out
+    return ['crashed: ' + short(line)] + back(lines, at - 1, wanted, STEPS - 1)[0]
 
 
 def in_game(name, offset, size, folder):
+    """The lines of the C file with this function and the index of the one at `offset`; or a text that says why not."""
     for file in sorted(os.listdir(folder)):
         if not re.fullmatch(r'\w+_\d+\.c', file):
             continue
@@ -80,15 +98,41 @@ def in_game(name, offset, size, folder):
                 if now == size:
                     break
             else:
-                return ['the function came out different with line numbers, so the place is not known']
+                return 'the function came out different with line numbers, so the place is not known'
             where = output('addr2line', '-i', '-e', o, hex(start + offset)).split()
         lines = text.split('\n')
         for w in where:  # (from the innermost inlined function outwards)
             path, _, number = w.partition(':')
             if os.path.basename(path) == file and number.isdigit() and int(number):
-                return origin(lines, int(number) - 1)
-        return ['no line belongs to this place']
-    return ['its C file was not found']
+                return lines, int(number) - 1
+        return 'no line belongs to this place'
+    return 'its C file was not found'
+
+
+def looked(log, program, folder):
+    """Who passed the argument that a `[look]` note of the runtime is about: from the call back through the callers, while it is their own argument."""
+    notes = [x for x in log if x.startswith('[look] ')]
+    if not notes or not (m := re.match(r'\[look\] x(\d+) ', notes[0])):
+        return []
+    out, wanted = [notes[0][7:]], {int(m.group(1))}
+    try:
+        table = symbols(program)
+        for x in notes[1:5]:
+            p = int(x.split()[2], 16)
+            name, start, size = next((s for s in table if s[1] <= p < s[1] + s[2]), ('', 0, 0))
+            out.append(f'passed on by {name}')
+            found = in_game(name, p - start, size, folder)
+            if isinstance(found, str):
+                out.append(found)
+                break
+            steps, wanted = back(found[0], found[1] - 1, wanted, STEPS - sum(s.startswith(('before', '(', 'x')) for s in out[1:]))
+            out += steps
+            if not wanted:
+                break
+            out.append(', '.join(f'x{r}' for r in sorted(wanted)) + ': its own argument')
+    except (OSError, subprocess.CalledProcessError) as e:
+        out.append(f'not found: {type(e).__name__}')
+    return ['[look] ' + x for x in out]
 
 
 def summary(log, program, folder):
@@ -104,7 +148,8 @@ def summary(log, program, folder):
                 out.append(f'called from the game, {name}')
             elif re.fullmatch(r'f_[0-9a-f]+', name):
                 out.append(f'in the game, {name}')
-                out += in_game(name, p - start, size, folder)
+                found = in_game(name, p - start, size, folder)
+                out += [found] if isinstance(found, str) else origin(*found)
             elif name:
                 line = output('addr2line', '-e', program, hex(p)).split()[0]
                 called = output('c++filt', name).strip()
@@ -118,4 +163,5 @@ def summary(log, program, folder):
 
 if __name__ == '__main__':
     with open(sys.argv[1], errors='replace') as f:
-        print('\n'.join(summary(f.read().splitlines(), sys.argv[2], sys.argv[3])))
+        text = f.read().splitlines()
+    print('\n'.join(looked(text, *sys.argv[2:4]) + summary(text, *sys.argv[2:4])))

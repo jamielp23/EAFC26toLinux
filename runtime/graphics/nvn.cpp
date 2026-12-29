@@ -70,6 +70,33 @@ void texture(const uint64_t *x) {
     g_textures.formats[t->format]++, g_textures.targets[t->target]++;
 }
 
+// The buffers and memory pools with the names that the program gives them, so that an address can be reported as something.
+struct Named { uint64_t at = 0, size = 0; std::string name; };
+std::map<uint64_t, Named> g_named;  // by the program's object; g_lock
+void buffer_begins(const uint64_t *x) {  // (LASRecomp's layout: address at 0, size at 0x18)
+    std::lock_guard l(g_lock);
+    g_named[x[0]] = {LD64(x[0]), LD64(x[0] + 0x18), ""};
+}
+void named(const uint64_t *x) {
+    std::lock_guard l(g_lock);
+    const auto it = g_named.find(x[0]);
+    if (it != g_named.end() && x[1]) it->second.name = std::string(reinterpret_cast<const char *>(x[1]), strnlen(reinterpret_cast<const char *>(x[1]), 80));
+}
+void buffer_ends(const uint64_t *x) {
+    std::lock_guard l(g_lock);
+    g_named.erase(x[0]);
+}
+std::string place_of(uint64_t at) {
+    char b[160];
+    std::lock_guard l(g_lock);
+    const Named *best = nullptr;
+    for (const auto &[_, n] : g_named)
+        if (at - n.at < n.size && (!best || n.size < best->size)) best = &n;
+    if (best) std::snprintf(b, sizeof b, "%#llx (buffer \"%s\" of %#llx bytes, +%#llx)", (unsigned long long)at, best->name.c_str(), (unsigned long long)best->size, (unsigned long long)(at - best->at));
+    else std::snprintf(b, sizeof b, "%#llx", (unsigned long long)at);
+    return b;
+}
+
 void interval(const uint64_t *x) { g_interval = int(x[1]); }
 
 const Added kAdded[] = {
@@ -78,6 +105,9 @@ const Added kAdded[] = {
     {"nvnProgramSetShadersExt", shaders},
     {"nvnTextureInitialize", texture},
     {"nvnWindowSetPresentInterval", interval},
+    {"nvnBufferInitialize", buffer_begins},
+    {"nvnBufferSetDebugLabel", named},
+    {"nvnBufferFinalize", buffer_ends},
 };
 template <int kWhich> void then(Cpu *c) {
     static const HostFn original = theirs(kAdded[kWhich].name);
@@ -86,7 +116,7 @@ template <int kWhich> void then(Cpu *c) {
     original(c);
     kAdded[kWhich].after(x);
 }
-constexpr HostFn kThen[] = {then<0>, then<1>, then<2>, then<3>, then<4>};
+constexpr HostFn kThen[] = {then<0>, then<1>, then<2>, then<3>, then<4>, then<5>, then<6>, then<7>};
 static_assert(std::size(kThen) == std::size(kAdded));
 
 // Texture views are filled in by the program itself, often on its stack. LASRecomp's game has 0x28 bytes for one, FC 26 no more than 0x10: with
@@ -180,6 +210,28 @@ void pool_map_virtual(Cpu *c) {
     c->x[0] = 1;
 }
 
+// A copy from or to no address at all, which FC 26 asks for: the console's graphics processor could not do it either. It is left out, and
+// the report says so and who asked for it.
+std::atomic<unsigned> g_no_address;
+void copy_buffer(Cpu *c) {  // (commands, from, to, bytes, flags)
+    static const HostFn original = theirs("nvnCommandBufferCopyBufferToBuffer");
+    static thread_local uint64_t before[4][3];
+    static thread_local unsigned count;
+    const uint64_t from = c->x[1], to = c->x[2], n = c->x[3];
+    if (n && (from < 0x1000 || to < 0x1000)) {
+        if (!g_no_address++) {
+            for (unsigned i = count > 4 ? count - 4 : 0; i < count; i++)
+                LOG("[nvn] before it: a copy of %#llx bytes from %s to %s\n", (unsigned long long)before[i % 4][2], place_of(before[i % 4][0]).c_str(), place_of(before[i % 4][1]).c_str());
+            LOG("[nvn] a copy without an address, left out: %#llx bytes from %s to %s\n", (unsigned long long)n, place_of(from).c_str(), place_of(to).c_str());
+            look_back(from < 0x1000 ? 1 : 2, "of a copy between buffers has no address");
+        }
+        return;
+    }
+    uint64_t *b = before[count++ % 4];
+    b[0] = from, b[1] = to, b[2] = n;
+    original(c);
+}
+
 uint64_t nvn_function(std::string_view name) {
     HostFn fn = theirs(name);
     if (name.starts_with("nvnTextureView")) {
@@ -189,6 +241,7 @@ uint64_t nvn_function(std::string_view name) {
     }
     for (size_t i = 0; i < std::size(kAdded); i++)
         if (name == kAdded[i].name) fn = kThen[i];
+    if (name == "nvnCommandBufferCopyBufferToBuffer") fn = copy_buffer;
     if (name == "nvnMemoryPoolInitialize") fn = pool_begins;
     if (name == "nvnMemoryPoolFinalize") fn = pool_ends;
     if (name == "nvnMemoryPoolMap") fn = pool_map;
@@ -231,7 +284,6 @@ void run_list(uint64_t at, int depth) {
             std::memcpy(reinterpret_cast<void *>(x[0] + x[2]), r->extra, x[3]);
             break;
         case CMD_COPY_BUFFER_TO_BUFFER:  // (from, to, bytes, flags)
-            if (x[2] && (x[0] < 0x1000 || x[1] < 0x1000)) FATAL("a command copies %#llx bytes from %#llx to %#llx\n", (unsigned long long)x[2], (unsigned long long)x[0], (unsigned long long)x[1]);
             std::memmove(reinterpret_cast<void *>(x[1]), reinterpret_cast<const void *>(x[0]), x[2]);
             break;
         case CMD_CLEAR_BUFFER:  // (buffer, bytes, value)
@@ -296,6 +348,7 @@ void graphics_report() {
     LOG("[nvn] %llu command lists run, %llu frames shown (nothing is drawn yet)", (unsigned long long)g_lists.load(), (unsigned long long)frames);
     if (frames > 1) LOG(", %.1f frames a second", double(frames - 1) * 1e9 / double(g_last_frame - g_first_frame));
     LOG("\n");
+    if (g_no_address) LOG("[nvn] ATTENTION: %u copies without an address were left out\n", g_no_address.load());
     if (g_virtual_pools) LOG("[nvn] %u virtual memory pools, %u pieces given memory, %u without memory again\n", g_virtual_pools, g_mapped, g_unmapped);
     static const char *const names[CMD_COUNT] = {
         "end", "jump", "call", "program", "blend", "channel mask", "colour", "depth stencil", "multisample", "polygon", "vertex attributes", "vertex streams", "vertex buffers",

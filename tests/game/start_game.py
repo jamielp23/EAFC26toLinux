@@ -73,9 +73,9 @@ def main():
     with open(log, encoding='utf-8', errors='replace') as f:
         lines = f.read().splitlines()
     shaders = check_shaders.summary(os.path.join(out, 'shaders'))
-    if any(x.startswith('[fatal]   place ') for x in lines):
-        run_game.say('  It crashed: looking for the place (this can take a minute)')
-    fault = find_fault.summary(lines, program, out)
+    if any(x.startswith(('[fatal]   place ', '[look] ')) for x in lines):
+        run_game.say('  Something went wrong: looking for the place (this can take a minute)')
+    fault = find_fault.looked(lines, program, out) + find_fault.summary(lines, program, out)
     kept = lines if len(lines) <= FIRST + LAST else lines[:FIRST] + [f'... {len(lines) - FIRST - LAST} lines left out ...'] + lines[-LAST:]
     report = os.path.join(out, 'start-report.txt')
     with open(report, 'w', encoding='utf-8') as f:

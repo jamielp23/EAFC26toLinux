@@ -112,10 +112,14 @@ def main():
 
     shaders = os.path.join(build, 'shaders')
 
+    def start(options, saves=saves, shaders=shaders):
+        return subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, '--shaders=' + shaders, *options, *files], capture_output=True, text=True, timeout=120)
+    early = {}  # endings that were run ahead, two at a time, each with folders of its own
+
     def run(what, options, code, *patterns, times=1):
         nonlocal bad
         for i in range(times):
-            r = subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, '--shaders=' + shaders, *options, *files], capture_output=True, text=True, timeout=120)
+            r = early[options[0]] if options and options[0] in early else start(options)
             numbers.extend(int(n) for n in re.findall(r'save number: (\d+)', r.stderr))
             missing = [p for p in patterns if not re.search(p, r.stderr)]
             if r.returncode != code or missing:
@@ -125,7 +129,7 @@ def main():
         print(f'ok: {what}' + (f', {times} times' if times > 1 else ''))
         return r
     r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
-            r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 1 different ones, 1 translated', r'geom: 1 different ones, 0 translated',
+            r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 2 different ones, 1 translated', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction eb200', r'geom: 1 different ones, 0 translated',
             r'not translated, 1 times: cset\n', r'1 virtual memory pools, 2 pieces given memory, 1 without', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=20)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
@@ -152,6 +156,11 @@ def main():
     shutil.rmtree(os.path.join(cache, '0'))
     os.makedirs(os.path.join(cache, '_', 'half'))
     run('a save after an interrupted commit', [], 0, r'save number: 999\n', r'guest failures: 0\n')
+    endings = [f'--test={i}' for i in (1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13)]  # (not those with a time limit)
+    own = [os.path.join(build, 'endings', x[2:]) for x in endings]
+    shutil.rmtree(os.path.join(build, 'endings'), ignore_errors=True)
+    with ThreadPoolExecutor(2) as pool:
+        early.update(zip(endings, pool.map(lambda x, d: start([x], os.path.join(d, 'saves'), os.path.join(d, 'shaders')), endings, own)))
     run('thread-local variables without their description', ['--test=6'], 3, r'\[end\] thread-local variable of plugin used')
     run('a function the runtime lacks', ['--test=1'], 3, r'called nvnNotThere\(1, .*\) from main\+0x\w+ \(nnMain', r'\[end\] the game needs nvnNotThere', r'called from main\+0x\w+ \(nnMain')
     run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
@@ -164,6 +173,12 @@ def main():
         if len(lines) < len(wanted) or not all(re.fullmatch(re.escape('[place] ') + w, x) for w, x in zip(wanted, lines)):
             bad += 1
             print(f'FAILED: {what}')
+    r = run('a copy without an address', ['--test=13'], 0, r'left out: 0x24 bytes from 0 to 0x\w+ \(buffer "some buffer" of 0x200 bytes, \+0x10\)', r'ATTENTION: 1 copies')
+    lines = find_fault.looked(r.stderr.splitlines(), program, os.path.join(build, 'code')) if r else []
+    print('\n'.join('    ' + x for x in lines))
+    if not re.search(r'its own argument\n\[look\] passed on by f_\w+\n(.*\n)*.*before: .*ea = x\[\d+\] \+ 0x8; .*LD64\(ea\)', '\n'.join(lines)):
+        bad += 1
+        print('FAILED: who asked for a copy without an address')
     run('virtual memory from nowhere', ['--test=12'], 3, r'does not fit [0-9a-f]+: pool 1234, 0 -> 0, 10000 bytes', r'\[end\] a request for virtual graphics memory')
     run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')

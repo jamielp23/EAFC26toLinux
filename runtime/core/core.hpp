@@ -40,6 +40,7 @@ bool system_svc(Cpu *c, uint32_t number);  // false: not one of these
 // Address the guest can call to reach `fn`. Null: a call stops the program and names the function.
 uint64_t host_function(std::string_view name, HostFn fn);
 std::string describe(uint64_t guest_address);  // "sdk!nn::...+0x10" as far as it is known
+void look_back(int argument, const char *what);  // notes who passed this argument, for tests/game/find_fault.py
 void print_calls();  // host functions and system calls used so far
 [[noreturn]] void stop(int status);  // report and end the process, whatever the other threads do
 

@@ -31,6 +31,7 @@ std::set<uint64_t> g_seen;
 std::string g_folder;
 struct Count { unsigned seen = 0, translated = 0, memory = 0; } g_count[6];
 std::map<std::string, unsigned> g_reasons;
+std::map<std::string, unsigned> g_handles;
 std::map<uint64_t, unsigned> g_starts;
 bool g_busy = false;
 
@@ -61,6 +62,47 @@ uint64_t end_of(const uint8_t *code, uint64_t limit, int stage) {
         end = at + 8;
     }
     return end;
+}
+
+// How a shader makes the number (handle) that names a texture or image, when the instruction takes it from a register: "c2[]|c3[]" for two words
+// of constant buffers put together. Only kinds, for the report: it tells what a translation has to follow.
+std::string handle_from(const uint8_t *code, uint64_t at, unsigned reg, int depth = 0) {
+    if (reg == 255) return "0";
+    if (depth > 4) return "...";
+    while (at >= 8) {
+        at -= 8;
+        if (at / 8 % 4 == 0) continue;
+        const uint64_t w = word(code + at);
+        const unsigned op = unsigned(w >> 48), to = w & 0xFF;
+        const bool ldc = (op & 0xFFF8) == 0xEF90, two = ldc && (op & 7) == 5;
+        if (op >= 0xE200 && op < 0xE400) return "(branch)";
+        if ((to != reg && !(two && to + 1 == reg)) || (op & 0xFF00) == 0xEB00 || (op & 0xFFF0) == 0xEF50 || (op & 0xFFF8) == 0xEED8) continue;
+        const std::string slot = "c" + std::to_string(w >> 34 & 31) + "[]";
+        const auto from = [&](unsigned r) { return handle_from(code, at, r, depth + 1); };
+        if (ldc) return "c" + std::to_string(w >> 36 & 31) + ((w >> 8 & 0xFF) == 0xFF ? "[]" : "[register]");
+        switch (op & 0xFFF8) {
+        case 0x4C98: return slot;                                      // MOV
+        case 0x5C98: return from(w >> 20 & 0xFF);
+        case 0x4C40: return "(" + from(w >> 8 & 0xFF) + "|" + slot + ")";  // LOP, whichever of its operations
+        case 0x5C40: return "(" + from(w >> 8 & 0xFF) + "|" + from(w >> 20 & 0xFF) + ")";
+        }
+        char b[16];
+        std::snprintf(b, sizeof b, "op%03x", op >> 4);
+        return b;
+    }
+    return "nothing";
+}
+void handles(const uint8_t *code, uint64_t size, std::map<std::string, unsigned> &out) {
+    for (uint64_t at = 0; at + 8 <= size; at += 8) {
+        const uint64_t w = word(code + at);
+        if (at / 8 % 4 == 0) continue;
+        const char *what = nullptr;
+        unsigned reg = w >> 20 & 0xFF;
+        if (w >> 51 == 0xDEB8 >> 3) what = "TEX";
+        if (w >> 51 == 0xDEF8 >> 3) what = "TLD4";
+        if (w >> 56 == 0xEB && !(w >> 51 & 1)) what = w >> 53 & 1 ? "SUST" : "SULD", reg = w >> 39 & 0xFF;
+        if (what) out[std::string(what) + " " + handle_from(code, at, reg)]++;
+    }
 }
 
 std::string reason(std::string e) {  // the same for all shaders with the same trouble: without the place, and the opcode without its operands
@@ -95,7 +137,10 @@ void work() {
         }
         char name[40];
         std::snprintf(name, sizeof name, "%016llx.%s", (unsigned long long)job.hash, kStage[job.stage]);
+        std::map<std::string, unsigned> made;
+        if (job.stage == STAGE_COMPUTE || size > 0x80) handles(job.code.data() + (job.stage == STAGE_COMPUTE ? 0 : 0x80), size - (job.stage == STAGE_COMPUTE ? 0 : 0x80), made);
         l.lock();
+        for (const auto &[k, v] : made) g_handles[k] += v;
         Count &n = g_count[job.stage];
         if (s && s->msl) n.translated++, n.memory += s->uses_gmem;
         else g_reasons[why]++;
@@ -149,6 +194,9 @@ void shader_report() {
         if (g_count[i].seen)
             LOG("[shaders] %s: %u different ones, %u translated, %u of them use memory by address\n", kStage[i], g_count[i].seen, g_count[i].translated, g_count[i].memory);
     if (!g_jobs.empty()) LOG("[shaders] %zu not looked at yet\n", g_jobs.size());
+    std::string s;
+    for (const auto &[k, v] : g_handles) s += "  " + k + " x" + std::to_string(v);
+    if (!s.empty()) LOG("[shaders] textures and images named by a register:%s\n", s.substr(0, 520).c_str());
     std::vector<std::pair<unsigned, std::string>> why;
     for (const auto &[r, n] : g_reasons) why.push_back({n, r});
     std::sort(why.rbegin(), why.rend());

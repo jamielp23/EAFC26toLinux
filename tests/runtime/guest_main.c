@@ -616,6 +616,15 @@ static void graphics(void) {
         CHECK(!svc_unmap_physical(near, 0x40000, 0, 0, 0, 0, 0));
     }
 
+    {   // A shader that writes to an image whose number it puts together from two constants: not translated, but the report says how it does that
+        u8 *at = pool_memory + 0x3400;
+        *(u32 *)at = 0x12345679;
+        const u64 words[8] = {code[0], 0x4C98000800470000, 0x4C40000C00570000, 0xEB200000FF070401, code[0], code[2], code[3], 0};
+        for (int k = 0; k < 8; k++) ((u64 *)(at + 0x100))[k] = words[k];
+        const u64 data[2] = {(u64)at, (u64)control};
+        CHECK(NVN(ProgramSetShaders, &program[2], 1, data) == 1);
+    }
+
     // Texture views: FC 26 has no more than 16 bytes for one
     static Object pictures_pool;
     struct { u64 view[2], behind[4]; } small = {{0, 0}, {11, 12, 13, 14}};
@@ -695,6 +704,16 @@ static void graphics(void) {
     u64 frame = 0;
     CHECK(!latest_frame(&frame, layer.space[0]) && frame == 12);
 }
+// A copy without an address, asked for two calls away from where the address was read
+struct Source { u64 other, address; };
+static __attribute__((noinline)) void copy_it(Object *commands, u64 bytes, u64 to, u64 from) {
+    NVN(CommandBufferCopyBufferToBuffer, commands, from, to, bytes, 0);
+    checks++;
+}
+static __attribute__((noinline)) void copy_from(Object *commands, const struct Source *volatile *s, u64 to) {
+    copy_it(commands, 36, to, (*s)->address);
+    checks++;
+}
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
     u64 o[2];
@@ -717,6 +736,14 @@ EXPORT void nnMain(u64 test) {
     print("guest failures: ", failures);
     if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
+    if (test == 13) {
+        static Object builder, pool, buffer, commands;
+        static const struct Source nothing, *volatile source = &nothing;
+        NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetStorage, &builder, pool_memory, (u64)sizeof pool_memory), NVN(MemoryPoolInitialize, &pool, &builder);
+        NVN(BufferBuilderSetDefaults, &builder), NVN(BufferBuilderSetStorage, &builder, &pool, 0x100ull, 0x200ull), NVN(BufferInitialize, &buffer, &builder);
+        NVN(BufferSetDebugLabel, &buffer, "some buffer");
+        copy_from(&commands, &source, (u64)pool_memory + 0x110);
+    }
     if (test == 12) {
         static Object builder, far;
         NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetStorage, &builder, 0ull, 0x100000ull);

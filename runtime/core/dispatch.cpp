@@ -18,6 +18,7 @@ extern "C" {
 #include "ipc.h"
 }
 
+extern "C" const char __executable_start;
 namespace nx {
 Loader g_loader;
 
@@ -165,6 +166,18 @@ std::string describe(uint64_t a) {
     return b;
 }
 
+void look_back(int argument, const char *what) {
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    LOG("[look] x%d %s\n", argument, what);
+    for (int i = 0, shown = 0; i < n && shown < 6; i++) {
+        const auto at = reinterpret_cast<uint64_t>(frames[i]);
+        const std::string s = host_place(at);
+        if (s.empty()) continue;
+        LOG("[look] place %#llx in %s\n", (unsigned long long)(at - 1 - reinterpret_cast<uint64_t>(&__executable_start)), s.c_str()), shown++;
+    }
+}
+
 void print_calls() {
     const uint64_t n = g_last_count;
     for (uint64_t i = n > kCalls ? n - kCalls : 0; i < n; i++) {
@@ -199,7 +212,6 @@ void stop(int status) {
 using namespace nx;
 
 extern "C" {
-extern const char __executable_start;
 volatile int g_fnprof;
 void fnprof_hit(uint64_t, uint64_t, uint64_t) {}
 int rt_hook(Cpu *, uint64_t) { return 0; }
