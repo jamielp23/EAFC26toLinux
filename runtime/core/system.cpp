@@ -64,6 +64,9 @@ bool info(Cpu *c) {  // GetInfo(_, what, handle, sub)
     uint64_t *x = c->x, v = 0;
     uint32_t result = 0;
     switch (uint32_t(x[1])) {
+    // UserExceptionContextAddress: 0x200 bytes for the process, laid out like a thread's own region. The SDK notes there where the
+    // game keeps its last words for a crash report (0x1C0, 0x1C8). kernel.c hands out the regions from the start; this is the last.
+    case 20: v = TLS_BASE + TLS_SIZE - 0x200; break;
     case 23: v = 1; break;    // IsApplication
     case 25: {  // ThreadTickCount: processor time used, on all cores only
         KObject *o = handle_get(uint32_t(x[2]));

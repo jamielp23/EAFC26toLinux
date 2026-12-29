@@ -81,6 +81,11 @@ static void memory(void) {
     *(volatile u64 *)(far + PAGES - 8) = 1;
     CHECK(!svc_unmap_physical(far, PAGES, 0, 0, 0, 0, 0) && svc_map_physical(far, 2 * PAGES, 0, 0, 0, 0, 0) == 0xDC01);
     CHECK(info(23) == 1 && info(28) == 0);
+    volatile u64 *process = (volatile u64 *)info(20);  // where nn::os::SetDyingMessageRegion writes an address and a size
+    CHECK(process && !((u64)process & 0x1FF) && (u64)process != thread_region() && query((u64)process).perm == 3);
+    CHECK(!process[0x1C0 / 8] && !process[0x1C8 / 8]);
+    process[0x1C0 / 8] = (u64)a, process[0x1C8 / 8] = PAGES;
+    CHECK(info(20) == (u64)process && process[0x1C0 / 8] == (u64)a && process[0x1C8 / 8] == PAGES);
     CHECK(!svc_info(0, 26, 0xFFFF8001, 0x36, 0, 0, o) && o[0] == 1 && !svc_preemption(0, 0, 0, 0, 0, 0, 0));
     CHECK(!svc_info(0, 25, 0xFFFF8000, -1ull, 0, 0, o) && o[0] > 0 && o[0] < 19200000ull * 60);
     CHECK(svc_info(0, 99, 0xFFFF8001, 0, 0, 0, o) == 0xF001);
