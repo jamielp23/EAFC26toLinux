@@ -83,7 +83,7 @@ static void inputs(void) {
 }
 
 static void drawing(void) {
-    static Object builder, plain, both, separate, combined, compute, sampler[2], canvas, second, depth, stencil, small, tiny, rows, block, large, whole, window, layer, shown;
+    static Object builder, plain, both, separate, combined, compute, sampler[2], canvas, second, deep, depth, stencil, small, tiny, rows, block, large, whole, window, layer, shown;
     nvn_find = nvnBootstrapLoader("nvnDeviceGetProcAddress");
     NVN(DeviceBuilderSetDefaults, &builder);
     CHECK(NVN(DeviceInitialize, &device, &builder) == 1);
@@ -116,7 +116,7 @@ static void drawing(void) {
     scale[0] = 1;
     quad(-1, -1, 1, 1, 0, 0xFFFFFFFF);  // (so that no quad in use begins at 0)
     const int red = quad(-1, 0, 0, 1, 0.5f, 0xFF0000FF), all_green = quad(-1, -1, 1, 1, 0.25f, 0xFF00FF00), all_blue = quad(-1, -1, 1, 1, 0.75f, 0x80FF0000);
-    picture(&canvas, 0x25, 64, 32, 1, 0, 0), picture(&second, 0x25, 64, 32, 1, 0, 0), picture(&depth, 0x34, 64, 32, 1, 0, 0), picture(&stencil, 0x35, 64, 32, 1, 0, 0);
+    picture(&canvas, 0x25, 64, 32, 1, 0, 0), picture(&second, 0x25, 64, 32, 1, 0, 0), picture(&depth, 0x34, 64, 32, 1, 0, 0), picture(&stencil, 0x35, 64, 32, 1, 0, 0), picture(&deep, 0x36, 64, 32, 1, 0, 0);
     picture(&small, 0x25, 8, 8, 2, 0, 0), picture(&tiny, 0x25, 8, 8, 1, 0, 0), picture(&rows, 0x25, 8, 8, 1, 0x10, 0x100), picture(&block, 0x42, 8, 8, 1, 0, 0);
     picture(&large, 0x25, 16, 16, 1, 0, 0), picture(&whole, 0x25, 32, 8, 1, 0, 0);
 
@@ -149,6 +149,9 @@ static void drawing(void) {
     NVN(PolygonStateSetCullFace, &polygon, 1), CMD(BindPolygonState, &polygon), CMD(DrawArrays, 4, red, 6), take(&canvas, 64, 32, 3), take(&depth, 64, 32, 4), run();
     PIXEL(0, 64, 5, 5, 0xFF0000FF), PIXEL(0, 64, 40, 5, 0x80FF0000), PIXEL(1, 64, 5, 5, 0xFF00FF00), PIXEL(1, 64, 40, 5, 0xFF00FF00), PIXEL(2, 64, 5, 5, 0x80FF0000), PIXEL(3, 64, 5, 5, 0x80FF0000);
     CHECK(*(float *)&out_at(4)[5] == 0.25f);
+    // Depth alone, out of a texture that also has a stencil
+    record(), inputs(), target(0, 0, &deep), area(64, 32), clear_depth(0.625f, 3), CMD(CopyTextureToTexture, &deep, 0ull, (const int[6]){0, 0, 0, 32, 32, 1}, &depth, 0ull, (const int[6]){32, 0, 0, 32, 32, 1}, 0), take(&depth, 64, 32, 0), run();
+    CHECK(*(float *)&out_at(0)[5] == 0.25f && *(float *)&out_at(0)[32] == 0.625f && *(float *)&out_at(0)[31 * 64 + 63] == 0.625f);
 
     // 4. Stencil: a mark first, then only where the mark is
     record(), inputs(), target(&canvas, 0, &stencil), area(64, 32), clear(0, 0, 0, 0), clear_depth(1, 0), CMD(BindProgram, &plain, 0x1Fu);
@@ -223,6 +226,7 @@ static void drawing(void) {
     const u64 there = NVN(BufferGetAddress, &buffer);
     for (int i = 0; i < 64; i++) given[i] = 1000 + i;
     ((u32 *)(room + DATA))[1] = 0, *(u32 *)(room + DATA + 0x80) = 5;
+    *(u64 *)(room + DATA + 0x90) = (u64)room + DATA + 0x600, *(volatile u32 *)(room + DATA + 0x600) = 0;
     for (int i = 0; i < 3; i++) ((u32 *)(room + DATA + 0x500))[i] = 1 + (i == 0) * 2;
     NVN(TexturePoolRegisterImage, &names, 300, &whole, 0ull);
     record(), CMD(SetTexturePool, &names), CMD(SetSamplerPool, &samplers), CMD(ClearTexture, &whole, 0ull, (const int[6]){0, 0, 0, 32, 8, 1}, (const float[4]){0, 0, 0, 0}, 15);
@@ -230,6 +234,7 @@ static void drawing(void) {
     CMD(BindStorageBuffer, 5, 0, there, 256ull), CMD(BindStorageBuffer, 5, 1, there + 0x100, 256ull), CMD(BindUniformBuffer, 5, 0, room + DATA + 0x80, 0x40ull);
     CMD(BindImage, 5, 0, NVN(DeviceGetImageHandle, &device, 300)), CMD(BindProgram, &compute, 0x20u);
     CMD(DispatchComputeIndirect, room + DATA + 0x500), CMD(Barrier, 4), CMD(CopyBufferToBuffer, there + 0x100, out_at(0), 256ull, 0), take(&whole, 32, 8, 1), run();
+    print("through an address in memory: ", *(volatile u32 *)(room + DATA + 0x600));
     for (int i = 0; i < 24; i++) {
         CHECK(out_at(0)[i] == 1005 + i && ((unsigned short *)out_at(0))[48 + i] == (0x4000 | i));
         CHECK(out_at(0)[36 + i] == 0xFFFFFF00 + ((1000 + i) & 255));

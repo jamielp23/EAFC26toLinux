@@ -31,7 +31,7 @@ static void x_declare(Ctx *c, Str *s) {
     }
     if (c->x_shared) sp(s, "shared uint smem[%u];\n", X_SHARED_WORDS);
     if (c->x_memory) {
-        // Memory by address: only the buffers bound for the draw can be reached. xn = how many, 0, where a miss is noted (0: nowhere);
+        // Memory by address: the buffers bound for the draw, then all memory that the card can use in place. xn = how many, 0, where a miss is noted (0: nowhere);
         // xa[i] = the program's address, size; xb[i] = the graphics card's address.
         const char *const w = c->x_memory_store ? "" : "readonly ";
         sp(s, "layout(buffer_reference, std430, buffer_reference_align = 4) %sbuffer XWord { uint w; };\n"
@@ -275,6 +275,20 @@ static bool x_instruction(Ctx *c, uint64_t w) {
         sp(&c->body, "    { bool v = %s;\n", P((int)bits(w, 39, 3), bits(w, 42, 1)));
         if (d != RZ) sp(&c->body, "      %s = subgroupBallot(v).x;\n", R(d));
         if (p != PT) { c->pred_used[p] = 1; sp(&c->body, "      p%d = %s(v);\n", p, names[what]); }
+        sp(&c->body, "    }\n");
+    } else if ((op & 0xFE00) == 0x3A00) {  // VMNMX: the lesser or greater of two, then the same or a sum with a third; here of whole registers
+        const bool sa = bits(w, 48, 1), sb = bits(w, 49, 1), sd = bits(w, 54, 1), most = bits(w, 56, 1);
+        const int then = (int)bits(w, 51, 3);
+        if (!bits(w, 50, 1) || bits(w, 36, 3) != 6 || bits(w, 28, 3) != 6 || sa != sb || sa != sd || bits(w, 55, 1) || bits(w, 47, 1) || then < 4 || then > 6) {
+            fail(c, "vmnmx %016llx", (unsigned long long)w);
+            return true;
+        }
+        // (Bit 56 as "greater": Probable. It is the only form in which the games' use, the least of three numbers, makes sense.)
+        const char *const to = sa ? "int" : "uint";
+        sp(&c->body, "    { %s q = %s(%s(%s), %s(%s));\n", to, most ? "max" : "min", to, R(a), to, R((int)bits(w, 20, 8)));
+        if (then == 4) sp(&c->body, "      q = q + %s(%s);\n", to, R((int)bits(w, 39, 8)));
+        else sp(&c->body, "      q = %s(q, %s(%s));\n", then == 6 ? "max" : "min", to, R((int)bits(w, 39, 8)));
+        if (d != RZ) sp(&c->body, "      %s = uint(q);\n", R(d));
         sp(&c->body, "    }\n");
     } else {
         return false;

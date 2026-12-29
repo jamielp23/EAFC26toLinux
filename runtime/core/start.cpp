@@ -112,6 +112,10 @@ int run(int argc, char **argv) {
         if (a.starts_with("--shaders=")) { graphics_folder(argv[i] + 10), draw.folder = std::string(argv[i] + 10) + "/compiled"; continue; }
         if (a.starts_with("--pictures=")) { pictures = argv[i] + 11; continue; }
         if (number("--every=", every)) continue;
+        if (a.starts_with("--press=")) {
+            if (!controller_presses(argv[i] + 8)) throw LoadError(std::string(a) + ": want for example --press=30:A,45+10:PLUS");
+            continue;
+        }
         if (a == "--draw=no") { draw.draw = false; continue; }
         if (a == "--draw=software") { draw.software = true; continue; }  // also without a graphics card
         if (a == "--draw=checked") { draw.software = draw.validate = true; continue; }
@@ -129,6 +133,7 @@ int run(int argc, char **argv) {
     const LinkReport report = g_loader.link(host_symbol);
     for (const std::string &u : report.unresolved) LOG("[start] nothing provides %s\n", u.c_str());
     memory_init();
+    watch_begin();
     tls_link(report);
     std::string why;
     if (romfs && !romfs_open(romfs, why)) throw LoadError("RomFS: " + why);
@@ -166,6 +171,7 @@ int run(int argc, char **argv) {
         for (int k = 0; k < 200 && shown <= i; k++) usleep(10000);
         usleep(20000);
     }
+    watch_look();
     stop(4);
 }
 }  // namespace

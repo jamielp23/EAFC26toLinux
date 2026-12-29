@@ -146,7 +146,7 @@ def main():
                 return
         print(f'ok: {what}' + (f', {len(results)} times' if times else ''))
         return r
-    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
+    r = run('checks from the guest\'s side', ['--press=0.1:A,900+10:PLUS'], 0, r'A went down: 1\n', r'\[pad\] at 0 s: A\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
             r'command draw: 200\n', r'3 command lists run, 12 frames shown \(nothing is drawn\)', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 3 different ones, 2 translated', r'places in c2 for comp SUST: 1c\n', r'places used for textures, by stage: 0 5 0 0 0 0\n', r'places used for images, by stage: 0 0 0 0 0 1\n', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction dc380', r'geom: 1 different ones, 0 translated',
             r'not translated, 1 times: cset\n', r'1 virtual memory pools, 2 pieces given memory, 1 without', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=10)
     if r:
@@ -159,7 +159,7 @@ def main():
     if lines != ['[shaders] frag: 1 of 1 translated ones are valid SPIR-V', '[shaders] comp: 2 of 2 translated ones are valid SPIR-V']:
         bad += 1
         print('FAILED: shader check:', lines)
-    for f in os.listdir(shaders):  # spoilt, it must be noticed
+    for f in (x for x in os.listdir(shaders) if x != 'compiled'):  # spoilt, it must be noticed
         with open(os.path.join(shaders, f), 'a') as h:
             h.write('nonsense')
     lines = check_shaders.summary(shaders)
@@ -205,7 +205,7 @@ def main():
         shutil.rmtree(drawn, ignore_errors=True)
         os.makedirs(drawn)
         r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 1 computations', 'ExitProcess',
-                r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000')
+                r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000', r'through an address in memory: ' + ('1611526157' if way == 'checked' else '0') + '\n')
         name = os.path.join(drawn, 'frame-000001.ppm')
         if not r or not os.path.exists(name):
             bad += 1
@@ -218,7 +218,7 @@ def main():
                 print('FAILED: the picture', data[:20], data[-3:])
     run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
-    run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[end\] still running after 2 seconds')
+    run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[busy\] thread \d+: \d{2,} main\+0x\w+ \(nnMain', r'\[messages\] fsp-srv command \d+: \d+, the last at 0 s -> ', r'\[end\] still running after 2 seconds')
     run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999', r'message to fsp-srv: command 9999 -> no answer\n',
         r'message to fsp-srv: command 62 -> ok\n', r'message to fsp-srv: command 34 -> 2002-1002\n',
         r'message to nifm:u: command 5 -> ok\n', r'message to IGeneralService: command 15 -> 2110-1111\n')

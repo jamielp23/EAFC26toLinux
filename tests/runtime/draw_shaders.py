@@ -63,7 +63,8 @@ def combined():
 
 def compute():
     """For each i: second[i] = first[i] + uniform[0]; from 0x60 on i | 0x4000 in two bytes each, from 0x90 on the lowest byte of first[i] with its
-    sign, from 0xF0 on 16 bytes as they are; image(i, group) = i / 255, 0, 1, 1. The last invocation of a group also writes where no buffer is."""
+    sign, from 0xF0 on 16 bytes as they are; image(i, group) = i / 255, 0, 1, 1. The last invocation of a group also writes where no buffer is.
+    All write to the address that the uniform buffer names, which lies in memory but in no bound buffer."""
     s = Shader()
     s.op(0xF0C8, (0, 0), (20, 0x21)), s.op(0xF0C8, (0, 1), (20, 0x25))  # S2R: the place in the group, the group
     s.op(0x3848, (0, 2), (8, 1), (20, 3)), s.op(0x5C10, (0, 2), (8, 2), (20, 0))  # i = group * 8 + place
@@ -81,6 +82,7 @@ def compute():
     constant(s, 14, 0, 0x320, True), s.op(0xEEDE, (0, 20), (8, 14), (20, 0xF0), (45, 1))
     s.let(10, 0), s.let(11, 0x12000), s.let(9, 1)
     s.op(0xEEDC, (0, 9), (8, 10), (45, 1))
+    constant(s, 10, 3, 0x10, True), s.let(9, 0x600DF00D), s.op(0xEEDC, (0, 9), (8, 10), (45, 1))
     s.op(0x5CB8, (0, 12), (20, 2), (8, 2), (10, 2))  # I2F
     s.let(13, 0x3B808081), s.op(0x5C68, (0, 12), (8, 12), (20, 13))
     s.let(13, 0), s.let(14, 0x3F800000), s.let(15, 0x3F800000)

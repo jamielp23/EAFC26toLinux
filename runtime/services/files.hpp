@@ -6,6 +6,9 @@
 #include <vector>
 
 namespace nx {
+struct FileReads { uint64_t bytes, reads; std::string last; };
+FileReads romfs_reads();  // so far
+
 // ---- romfs_image.cpp: a folder as the RomFS image that the game expects. The files' contents stay where they are.
 struct RomImage {
     static constexpr uint64_t kData = 0x200;  // where the first file begins

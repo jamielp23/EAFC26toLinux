@@ -74,7 +74,8 @@ ten seconds: `generated/game/pictures/sheet.png` shows them all, small. They are
 The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions, services and game files,
 addresses, counts, and what the game itself prints. After a crash it also names the operation
 that crashed and where its address came from: `[place]` lines near the top, at most eight single operations of the game's code.
-`[look]` lines, at most eight more, do the same for a graphics command without an address. Game files are only read. Saves go to `generated/game/saves`.
+`[look]` lines, at most eight more, do the same for a graphics command without an address. `[names]` lines, at most 400, say what the game
+was busy with at the end: for a function that was running, up to four of the short texts it uses, such as names of parts of the game or messages. Game files are only read. Saves go to `generated/game/saves`.
 
 The game's shaders are translated on the way, to `generated/game/shaders`, and checked if `glslang-tools` and `spirv-tools` are installed
 (only the counts and the compiler's messages reach the report). **Do not share that folder.** The first start with drawing takes
@@ -86,6 +87,7 @@ longer to get going, because each shader is compiled once.
 | `--draw=checked` | Lets Vulkan's validation layer look over every step. Slower |
 | `--draw=copied` | The same, and copies the game's memory for each use instead of using it in place. Very slow |
 | `--every=2` | A picture every two seconds (at most 60) |
+| `--press=40:A,60+20:PLUS` | Presses A after 40 seconds, and + after 60 seconds and then every 20. A picture follows two seconds after each. Also B, X, Y, L, R, ZL, ZR, MINUS, UP, DOWN, LEFT, RIGHT, LSTICK, RSTICK |
 
 ## Later
 

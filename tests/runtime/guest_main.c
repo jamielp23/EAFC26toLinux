@@ -441,6 +441,36 @@ static void applet(void) {
     CHECK(!call(proxy, 1, 0, 0, NONE) && !call(out_handle, 91, 0, 0, NONE) && out_handle);
 }
 
+// The controller as the SDK sees it: it is there, and A goes down once (--press).
+static void controller(void) {
+    const u32 hid = get_service("hid\0\0\0\0");
+    CHECK(!call(hid, 100, (u64[]){0x1F, 0}, 16, NONE) && !call(hid, 101, (u64[]){0}, 8, NONE) && (u32)out_data[0] == 0x1F);
+    CHECK(!call(hid, 106, (u64[]){0, 0, 0}, 24, NONE) && out_handle);
+    const u32 changed = out_handle;
+    CHECK(!svc_wait(0, (u64)&changed, 1, 0, 0, 0, 0));
+    CHECK(!call(hid, 0, (u64[]){0}, 8, NONE) && !call(out_handle, 0, 0, 0, NONE));
+    const u32 h = out_handle;
+    const u64 lo = info(12), heap = info(4), heap_end = heap + info(5), size = 0x40000;
+    u64 at = lo;
+    while (query(at).type || query(at).size < size || (at < heap_end && at + size > heap)) at = query(at).addr + query(at).size;
+    CHECK(!svc_map_shared(h, at, size, 1, 0, 0, 0));
+    const volatile u8 *pad = (const volatile u8 *)at + 0x9A00;
+#define PAD(type, from) (*(const volatile type *)(pad + (from)))
+    for (int i = 0; i < 200 && !PAD(u32, 0); i++) svc_sleep(1000000, 0, 0, 0, 0, 0, 0);
+    CHECK(PAD(u32, 0) == 1 && PAD(u32, 0x5000) == 0 && PAD(u32, 0x4188) == 1);
+    int down = 0, before = 0;
+    u64 last = 0;
+    for (int i = 0; i < 400; i++) {
+        const u64 place = PAD(u64, 0x28 + 0x10), entry = 0x28 + 0x20 + place * 0x30, number = PAD(u64, entry);
+        if (PAD(u64, 0x28 + 8) != 17 || place > 16 || number < last || PAD(u32, entry + 40) != 3) { CHECK(0); break; }
+        const int now = PAD(u64, entry + 16) == 1;
+        down += now && !before, before = now, last = number;
+        svc_sleep(1000000, 0, 0, 0, 0, 0, 0);
+    }
+    CHECK(last > 20);
+    print("A went down: ", down);
+}
+
 // The network of a console with Wi-Fi off: the SDK gets every object it asks for, and nobody can be reached.
 static void network(void) {
     const u32 off = 110 | 1111 << 9;
@@ -795,6 +825,7 @@ EXPORT void nnMain(u64 test) {
     game_files();
     saves();
     applet();
+    controller();
     network();
     audio();
     graphics();

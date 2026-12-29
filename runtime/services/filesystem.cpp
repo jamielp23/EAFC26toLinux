@@ -69,7 +69,11 @@ void read_part(uint8_t *to, uint64_t from, uint64_t size, const uint8_t *part, u
     if (a < b) std::memcpy(to + (a - from), part + (a - start), b - a);
 }
 
+std::atomic<uint64_t> g_read_bytes, g_reads;
+std::atomic<const char *> g_read_last{""};
+
 void read_romfs(uint8_t *to, uint64_t from, uint64_t size) {
+    g_reads++, g_read_bytes += size;
     std::memset(to, 0, size);
     read_part(to, from, size, g_romfs.header, 0, sizeof g_romfs.header);
     read_part(to, from, size, g_romfs.tables.data(), g_romfs.tables_at, g_romfs.tables.size());
@@ -90,6 +94,7 @@ void read_romfs(uint8_t *to, uint64_t from, uint64_t size) {
             if (n <= 0) FATAL("a game file cannot be read (%s): %s\n", n ? strerror(errno) : "it became shorter", f->path.c_str() + g_romfs_why.size());
             at += uint64_t(n);
         }
+        g_read_last = f->path.c_str() + g_romfs_why.size();
     }
 }
 
@@ -428,6 +433,7 @@ void save_list(Service *s, IpcReq *req, IpcResp *resp) {
 }
 }  // namespace
 
+FileReads romfs_reads() { return {g_read_bytes, g_reads, g_read_last.load()}; }
 bool romfs_open(const char *folder, std::string &why) {
     try {
         g_romfs = romfs_image(folder);

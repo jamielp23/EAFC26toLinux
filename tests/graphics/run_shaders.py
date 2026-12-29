@@ -167,6 +167,11 @@ def program():
         s.let(13, value)
         s.op(0xEC00, (0, 8), (8, 9), (20, 13), (28, 0), (30, 0), (52, what))
         s.out('ATOMS ' + name, 8, before)
+    # VMNMX of whole registers: the least, the greatest, and a sum with the third
+    s.let(13, 7), s.let(14, 0xFFFFFFF0), s.let(15, 5)
+    for name, more, then, signed, want in (('least', 0, 5, 0, 5), ('greatest', 1, 6, 0, 0xFFFFFFF0), ('least with signs', 0, 5, 1, 0xFFFFFFF0), ('clamped', 1, 5, 1, 5), ('sum', 0, 4, 0, 12)):
+        s.op(0x3A00, (0, 8), (8, 13), (20, 14), (28, 6), (36, 6), (39, 15), (48, signed), (49, signed), (50, 1), (51, then), (54, signed), (56, more))
+        s.out('VMNMX ' + name, 8, want)
     # LEA.HI: (r14:r13 << 5 >> 32) + r15, and with r14:r13 negated; BFE of a reversed word
     s.let(13, 0xF8000001), s.let(14, 0x23), s.let(15, 0x1000)
     s.op(0x5BDF, (0, 8), (8, 13), (20, 15), (28, 5), (39, 14))

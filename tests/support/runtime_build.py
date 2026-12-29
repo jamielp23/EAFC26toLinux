@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
-       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp',
+       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/controller.cpp', 'core/watch.cpp',
        'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/vulkan.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
     [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]
@@ -33,7 +33,13 @@ CORRECTIONS = {'kernel.c': [(
     # svcWaitProcessWideKeyAtomic gave up the mutex before it marked the key as waited for. The SDK only signals a key with that mark, so a
     # signal in between was never sent, and the thread slept for ever. The console's kernel marks the key first.
     '    mutex_release(mutex);\n    bool traced',
-    '    __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);\n    mutex_release(mutex);\n    bool traced')],
+    '    __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);\n    mutex_release(mutex);\n    bool traced'),
+    # The report names the functions that a thread is in
+    ('LOG("%s   frame %d: lr %llx\\n", prefix, i, (unsigned long long)*(uint64_t *)(uintptr_t)(fp + 8));',
+     '{ extern const char *nx_where(uint64_t); uint64_t lr = *(uint64_t *)(uintptr_t)(fp + 8); LOG("%s   frame %d: %s\\n", prefix, i, nx_where(lr)); }')],
+    # The controller is ours, and fills the memory (services/controller.cpp)
+    'services/hid_set.c': [('SERVICE("hid", hid) {', 'void nx_hid_mapped(KSharedMem *);\nvoid nx_hid_rest(Service *s, IpcReq *req, IpcResp *resp) {'),
+                           ('if (!g_hid_shmem) g_hid_shmem = kernel_create_shared_memory(0x40000, NULL,', 'extern void nx_hid_mapped(KSharedMem *);\n        if (!g_hid_shmem) g_hid_shmem = kernel_create_shared_memory(0x40000, nx_hid_mapped,')],
     # Texture views have a smaller layout than LASRecomp's (graphics/nvn.cpp)
     'nvn/objects.c': [('memcpy(&e->view, AP(3), sizeof e->view);', view('&e->view', 'A(3)'))],
     'nvn/cmdbuf.c': [('memcpy(&rt.views[i], (void *)(uintptr_t)views[i], sizeof(NvnTextureView));', view('&rt.views[i]', 'views[i]')),
@@ -52,7 +58,7 @@ CORRECTIONS = {'kernel.c': [(
     'nvn/maxwell/translate.c': [
         ('    bool fail;\n    bool branchy;', '    uint32_t x_float, x_whole, x_image, x_raw, x_atomic;  // by kind of view: descriptor arrays in use\n'
          '    bool x_sampler, x_compare, x_shared, x_vote, x_memory, x_memory_store;\n    bool fail;\n    bool branchy;'),
-        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_RANGES 17\n#define X_RANGES_MOST 32\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
+        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_RANGES 17\n#define X_RANGES_MOST 1024\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
         ('        if (bits(w, 40, 1)) fail(c, "bfe brev");\n        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", R(a), bv);',
          '        char rv[80];\n        if (bits(w, 40, 1) && !c->glsl) fail(c, "bfe brev");\n        sprintf(rv, bits(w, 40, 1) ? "bitfieldReverse(%s)" : "%s", R(a));\n'
          '        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", rv, bv);'),

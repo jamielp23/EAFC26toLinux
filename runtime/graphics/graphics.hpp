@@ -16,6 +16,7 @@ uint64_t graphics_function(std::string_view name);  // the host's version of an 
 void graphics_folder(const char *folder);           // where translated shaders go; without it they are only counted
 void graphics_report();                             // what was asked of it, for the start report
 uint64_t frames_shown();
+void graphics_picture_after(double seconds);  // one more, that much later
 void graphics_pictures(const char *folder, double every);  // keeps a picture of the frame shown, every so many seconds
 
 // shaders.cpp: `code` as the game hands it over; `limit` bytes of it may be read. Copied; the work happens on another thread.

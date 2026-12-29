@@ -339,11 +339,15 @@ void run_list(uint64_t at, int depth) {
 // Pictures of the frames shown: the first one, and then one every so many seconds.
 std::string g_pictures;
 double g_every = 10;
+std::atomic<uint64_t> g_wanted{0};  // a picture at this time in any case
 void keep_picture(NvnTexture *t, uint64_t now) {  // (under the display's lock)
     static uint64_t next = 0;
     static unsigned n = 0;
-    if (g_pictures.empty() || now < next || n >= 60) return;
-    next = now + uint64_t(g_every * 1e9);
+    const uint64_t wanted = g_wanted;
+    const bool asked = wanted && now >= wanted;
+    if (g_pictures.empty() || (now < next && !asked) || n >= 60) return;
+    if (asked) g_wanted = 0;
+    else next = now + uint64_t(g_every * 1e9);
     std::vector<uint8_t> rgb;
     if (!vulkan_picture(t, rgb)) return;
     char name[40];
@@ -386,6 +390,8 @@ uint64_t graphics_function(std::string_view s) {
 
 void graphics_folder(const char *folder) { shader_folder(folder); }
 void graphics_pictures(const char *folder, double every) { g_pictures = folder, g_every = every; }
+
+void graphics_picture_after(double seconds) { g_wanted = plat_now_ns() + uint64_t(seconds * 1e9); }
 
 void graphics_report() {
     std::unique_lock l(g_lock, std::try_to_lock);

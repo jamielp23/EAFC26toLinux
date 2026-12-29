@@ -26,6 +26,8 @@ uint64_t memory_after(uint64_t addr);  // how many bytes from there on are mappe
 uint64_t memory_reserve(uint64_t size);                          // addresses without memory, for virtual graphics memory
 void memory_release(uint64_t addr, uint64_t size);
 bool memory_alias(uint64_t to, uint64_t from, uint64_t size);    // addresses in such a range stand for guest memory; from = 0: none again
+struct AliasPiece { uint64_t at, size, real; };
+std::vector<AliasPiece> memory_pieces();                          // all such ranges that stand for memory
 uint64_t memory_real(uint64_t addr, uint64_t *run);              // the guest memory behind an address of the graphics processor, or 0
 void memory_copy(uint64_t to, uint64_t from, uint64_t size);     // between such addresses
 void memory_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm);
@@ -44,6 +46,7 @@ uint64_t host_function(std::string_view name, HostFn fn);
 std::string describe(uint64_t guest_address);  // "sdk!nn::...+0x10" as far as it is known
 [[noreturn]] void jump_back(Cpu *c, const char *name);  // longjmp
 void look_back(int argument, const char *what);  // notes who passed this argument, for tests/game/find_fault.py
+std::string host_place(uint64_t pc);  // translated function around a host address; empty: none
 void print_calls();  // host functions and system calls used so far
 [[noreturn]] void stop(int status);  // report and end the process, whatever the other threads do
 
@@ -51,6 +54,16 @@ void print_calls();  // host functions and system calls used so far
 void tls_link(const LinkReport &report);
 struct TlsImage { uint64_t init = 0, init_size = 0, size = 0, align = 1; };
 void tls_image(std::string_view module, TlsImage image);
+
+// ---- watch.cpp: what the program does over time, and what it is busy with at the end
+void watch_begin();
+void watch_thread();                                                      // the calling thread is one of the program's
+void watch_message(const char *to, uint32_t command, uint32_t result);    // a service has answered
+void watch_look();                                                        // looks at all threads for a few seconds
+void watch_report();
+
+// ---- controller.cpp
+bool controller_presses(const char *text);  // false: not understood
 
 // ---- start.cpp
 void run_initialisers(Cpu *c, const Module &m);

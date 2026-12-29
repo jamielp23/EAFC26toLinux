@@ -648,6 +648,7 @@ Shader *shader(const Code &code, int stage, ShaderKey key) {
 
 // ---- the state that the commands build up (it outlasts a list, as LASRecomp has it)
 struct Range { uint64_t at, size; };
+constexpr uint32_t kRanges = 1024;  // X_RANGES_MOST in maxwell_extra.inc
 struct Targets {
     int n;
     NvnTexture *colour[8], *depth;
@@ -795,7 +796,9 @@ void prepare(Bound &b, const Shader &s, int stage, const uint32_t *groups) {
         b.textures[i] = {sampler(d ? *d : plain, t.shadow), v, kLayout};
     }
     // Memory by address: the storage buffers, and what a compute shader reaches through a table
-    struct { uint32_t n[4], a[32][4], b[32][4]; } reach = {};
+    struct Reach { uint32_t n[4], a[kRanges][4], b[kRanges][4]; };
+    static Reach reach;
+    std::memset(static_cast<void *>(&reach), 0, sizeof reach.n);
     uint32_t c0[0x800 / 4] = {};
     const auto entry = [&](uint32_t at, const Range &r, bool writes) {
         if (!r.at || !r.size) return;
@@ -807,12 +810,25 @@ void prepare(Bound &b, const Shader &s, int stage, const uint32_t *groups) {
         a[0] = uint32_t(r.at), a[1] = uint32_t(r.at >> 32), a[2] = uint32_t(m.size), to[0] = uint32_t(m.address), to[1] = uint32_t(m.address >> 32);
         reach.n[0]++;
     };
+    // Addresses can also come out of memory: after the buffers that are bound, everything that the card can use in place.
+    const auto rest = [&] {
+        const auto add = [&](uint64_t at, uint64_t size, VkDeviceAddress to) {
+            if (reach.n[0] == kRanges) return note("more pieces of memory than a shader's table holds");
+            uint32_t *a = reach.a[reach.n[0]], *b = reach.b[reach.n[0]++];
+            a[0] = uint32_t(at), a[1] = uint32_t(at >> 32), a[2] = uint32_t(std::min<uint64_t>(size, ~0u)), b[0] = uint32_t(to), b[1] = uint32_t(to >> 32);
+        };
+        for (const AliasPiece &p : memory_pieces())
+            if (const Span m = find(p.at, p.size); m.buffer) add(p.at, m.size, m.address);
+        for (const auto &[at, m] : g_guest) add(at, m.size, m.address);
+        if (s.writes) g_will_write = true;
+    };
     for (uint32_t i = 0; i < 16; i++) entry((stage == 5 ? 0x310 : stage == 1 ? 0x510 : 0x110) + 16 * i, st.storage[stage][i], s.writes);
     if (stage == 5) {
         for (uint32_t i = 0; i < 16; i++) entry(0x210 + 16 * i, st.uniform[5][i], false);
         std::memcpy(&c0[0x200 / 4], groups, 12);
         reach.n[2] = uint32_t(g_missed.address), reach.n[3] = uint32_t(g_missed.address >> 32);
     }
+    if (s.reaches) rest();
     static const auto scale = [] {  // (the translator's own: sizes of targets and textures that differ from the game's. Ours do not.)
         std::vector<float> v(66 * 4, 1.f);
         v[2] = v[3] = 0, v[65 * 4 + 1] = v[65 * 4 + 2] = 0;
@@ -1202,6 +1218,18 @@ void copy_texture(const TexRef &from, const TexRef &to, uint64_t flags) {
     if (a.m->aspect != b.m->aspect || fa.kind == FMT_COMPRESSED || fb.kind == FMT_COMPRESSED) {  // the same bytes under another format, by way of a buffer
         const uint32_t w = (a.size.width + fa.bw - 1) / fa.bw, h = (a.size.height + fa.bh - 1) / fa.bh;
         if (fa.bpb != fb.bpb || w != (b.size.width + fb.bw - 1) / fb.bw || h != (b.size.height + fb.bh - 1) / fb.bh || n != 1 || std::popcount(a.m->aspect) > 1 || std::popcount(b.m->aspect) > 1) {
+            // Depth goes over alone, if both keep it as a float. (Vulkan has no direct copy between two formats with depth.)
+            const auto is_float = [](VkFormat f) { return f == VK_FORMAT_D32_SFLOAT || f == VK_FORMAT_D32_SFLOAT_S8_UINT; };
+            if (same && n == 1 && is_float(a.m->format) && is_float(b.m->format)) {
+                const Span s = transient(uint64_t(a.size.width) * a.size.height * 4);
+                VkBufferImageCopy c{s.offset, 0, 0, a.layers, a.at, a.size};
+                c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                vkCmdCopyImageToBuffer(g_cb, a.m->image, kLayout, s.buffer, 1, &c);
+                barrier();
+                c.imageSubresource = b.layers, c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, c.imageOffset = b.at;
+                vkCmdCopyBufferToImage(g_cb, s.buffer, b.m->image, kLayout, 1, &c);
+                return;
+            }
             note("a copy from format " + hex(ta->format) + " to " + hex(tb->format));
             return;
         }

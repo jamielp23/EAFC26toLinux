@@ -240,6 +240,13 @@ bool memory_alias(uint64_t to, uint64_t from, uint64_t n) {
     return true;
 }
 
+std::vector<AliasPiece> memory_pieces() {
+    std::lock_guard l(g_lock);
+    std::vector<AliasPiece> all;
+    for (const auto &[at, p] : g_pieces) all.push_back({at, p.end - at, p.real});
+    return all;
+}
+
 // The guest memory that an address of the graphics processor stands for, or 0; `*run`: how many bytes from there on lie in one piece.
 uint64_t memory_real(uint64_t at, uint64_t *run) {
     *run = ~0ull;

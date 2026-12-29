@@ -15,17 +15,19 @@ import sys
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support'), os.path.join(os.path.dirname(os.path.dirname(HERE)), 'recompiler')]
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support'), os.path.join(os.path.dirname(os.path.dirname(HERE)), 'recompiler'),
+                os.path.join(os.path.dirname(os.path.dirname(HERE)), 'tools', 'analysis')]
 import check_shaders  # noqa: E402
 import find_fault  # noqa: E402
 import generate  # noqa: E402
+import names  # noqa: E402
 import pictures  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
 
 # From the game's main.npdm, as reported by tools/analysis: title, system resource size, main thread's stack.
 PROCESS = ['--title=0x01004FF021942000', '--resource=0x600000', '--stack=0x100000']
-FIRST, LAST = 1500, 1500  # lines of the log to keep
+FIRST, LAST = 1500, 4000  # lines of the log to keep
 
 
 def translate_again(modules, paths, out):
@@ -114,6 +116,9 @@ def main():
     if any(x.startswith(('[fatal]   place ', '[look] ')) for x in lines):
         run_game.say('  Something went wrong: looking for the place (this can take a minute)')
     fault = find_fault.looked(lines, out) + find_fault.summary(lines, program, out)
+    if any(x.startswith('[busy]') for x in lines):
+        run_game.say('  Looking up what the game was busy with (this can take a minute)')
+        fault += names.busy(lines, out, names.images(out, paths))
     with open(os.path.join(out, 'modules.json')) as f:
         shaders += [card(), f'[start] {pictures.finish(seen)} pictures of frames kept']
         shaders.append(f"[start] setjmp is marked in {sum(m['stats'].get('setjmp', 0) for m in json.load(f))} places")

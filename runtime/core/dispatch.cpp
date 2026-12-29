@@ -135,17 +135,6 @@ void on_fault(int sig, siginfo_t *info, void *context) {
     rt_fatal_trace();
 }
 
-// Host address -> translated function, for backtraces.
-std::string host_place(uint64_t pc) {
-    uint64_t best = 0, guest = 0, last = 0;
-    for (uint64_t i = 0; i < rt_module_count; i++)
-        for (uint64_t k = 0; k < rt_modules[i].fn_count; k++) {
-            const auto h = reinterpret_cast<uint64_t>(rt_modules[i].fn_ptrs[k]);
-            last = std::max(last, h);
-            if (h <= pc && h > best) best = h, guest = rt_modules[i].fn_addrs[k];
-        }
-    return best && best != last ? describe(guest) : "";  // (after the last one comes the runtime's own code)
-}
 }  // namespace
 
 uint64_t host_function(std::string_view name, HostFn fn) {
@@ -181,6 +170,19 @@ std::string describe(uint64_t a) {
     }
     std::snprintf(b, sizeof b, "0x%llx", (unsigned long long)a);
     return b;
+}
+
+// Host address -> translated function, for backtraces.
+std::string host_place(uint64_t pc) {
+    static const auto all = [] {
+        std::vector<std::pair<uint64_t, uint64_t>> v;
+        for (uint64_t i = 0; i < rt_module_count; i++)
+            for (uint64_t k = 0; k < rt_modules[i].fn_count; k++) v.push_back({reinterpret_cast<uint64_t>(rt_modules[i].fn_ptrs[k]), rt_modules[i].fn_addrs[k]});
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    auto it = std::upper_bound(all.begin(), all.end(), std::pair<uint64_t, uint64_t>{pc, ~0ull});
+    return it == all.begin() || it == all.end() ? "" : describe(it[-1].second);  // (after the last one comes the runtime's own code)
 }
 
 void jump_back(Cpu *c, const char *name) {
@@ -229,6 +231,7 @@ void print_calls() {
 void stop(int status) {
     alarm(20);  // (should the report itself get stuck, for example on a lock)
     print_calls();
+    watch_report();
     graphics_report();
     kernel_dump_threads("[threads]");
     LOG("[end] %s", *g_reason ? g_reason : "stopped\n");
@@ -238,6 +241,10 @@ void stop(int status) {
 
 using namespace nx;
 
+extern "C" const char *nx_where(uint64_t a) {  // (for the corrected kernel.c)
+    static thread_local std::string s;
+    return (s = describe(a)).c_str();
+}
 extern "C" {
 // Called just before the guest's setjmp: where the host's own is to put its registers.
 void *rt_setjmp(Cpu *c) {
@@ -267,6 +274,7 @@ void guest_call(Cpu *c, uint64_t addr) {
 void las_svc(Cpu *c, uint32_t number, uint64_t pc);  // LASRecomp's kernel.c
 
 void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
+    watch_thread();
     if (number < 0x80) g_svc[number].fetch_add(1, std::memory_order_relaxed);
     const KThread *t = kernel_current_thread();
     const uint64_t thread = t ? t->id : 0, count = g_last_count.load(std::memory_order_relaxed);
@@ -301,6 +309,7 @@ void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
         las_svc(c, number, pc);
         const uint32_t at = header(m, 0x4F434653);  // "SFCO"
         if (!c->x[0] && at) mine->message.result = m[at + 2];
+        watch_message(message.to, message.command, !c->x[0] && at ? m[at + 2] : kNoAnswer);
         return;
     }
     [[clang::musttail]] return las_svc(c, number, pc);
