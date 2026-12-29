@@ -11,7 +11,7 @@ CALL(svc_set_heap, 0x01) CALL(svc_permission, 0x02) CALL(svc_map, 0x04) CALL(svc
 CALL(svc_map_shared, 0x13) CALL(svc_unmap_shared, 0x14)
 CALL(svc_create_thread, 0x08) CALL(svc_start_thread, 0x09) CALL(svc_exit_thread, 0x0A) CALL(svc_sleep, 0x0B)
 CALL(svc_signal, 0x11) CALL(svc_wait, 0x18) CALL(svc_lock, 0x1A) CALL(svc_unlock, 0x1B) CALL(svc_wait_key, 0x1C) CALL(svc_signal_key, 0x1D)
-CALL(svc_connect, 0x1F) CALL(svc_request, 0x21) CALL(svc_break, 0x26) CALL(svc_print, 0x27) CALL(svc_info, 0x29)
+CALL(svc_close, 0x16) CALL(svc_reset, 0x17) CALL(svc_connect, 0x1F) CALL(svc_request, 0x21) CALL(svc_break, 0x26) CALL(svc_print, 0x27) CALL(svc_info, 0x29)
 CALL(svc_map_physical, 0x2C) CALL(svc_unmap_physical, 0x2D) CALL(svc_event, 0x45) CALL(svc_exit, 0x07) CALL(svc_request_async, 0x23) CALL(svc_preemption, 0x36)
 EXPORT u64 thread_region(void) { u64 v; __asm__("mrs %0, tpidrro_el0" : "=r"(v)); return v; }
 EXPORT void set_tpidr(u64 v) { __asm__("msr tpidr_el0, %0" :: "r"(v)); }

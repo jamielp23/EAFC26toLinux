@@ -7,7 +7,7 @@ typedef unsigned char u8;
 DECL(svc_set_heap) DECL(svc_permission) DECL(svc_map) DECL(svc_unmap) DECL(svc_query) DECL(svc_create_thread) DECL(svc_start_thread)
 DECL(svc_exit_thread) DECL(svc_sleep) DECL(svc_signal) DECL(svc_wait) DECL(svc_lock) DECL(svc_unlock) DECL(svc_wait_key) DECL(svc_signal_key)
 DECL(svc_connect) DECL(svc_request) DECL(svc_break) DECL(svc_print) DECL(svc_info) DECL(svc_map_physical) DECL(svc_unmap_physical)
-DECL(svc_event) DECL(svc_exit) DECL(svc_request_async) DECL(svc_preemption) DECL(svc_map_shared) DECL(svc_unmap_shared)
+DECL(svc_close) DECL(svc_reset) DECL(svc_event) DECL(svc_exit) DECL(svc_request_async) DECL(svc_preemption) DECL(svc_map_shared) DECL(svc_unmap_shared)
 extern u64 thread_region(void);
 extern void set_tpidr(u64);
 extern void __nnmusl_init_dso(u64, u64);
@@ -435,6 +435,51 @@ static void network(void) {
     CHECK(different);
 }
 
+// The sound output as the SDK uses it: buffers go in with a number, and come back at the speed of the sound.
+static u64 ticks_now(void) { u64 v; __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v)); return v; }
+static u32 given_back(u32 sound, u64 *tags, u32 room) { CHECK(!call(sound, 8, 0, 0, (Buffers){.b = tags, .nb = room * 8})); return (u32)out_data[0]; }
+static void audio(void) {
+    static char name[0x100];
+    const u32 sounds = get_service("audout:u");
+    CHECK(!call(sounds, 2, 0, 0, (Buffers){.b = name, .nb = 0x100}) && (u32)out_data[0] == 1 && name[0] == 'D');
+    CHECK(call(sounds, 3, (u32[]){44100, 2, 0, 0}, 16, NONE) == (153 | 3 << 9) && call(sounds, 3, (u32[]){0, 5, 0, 0}, 16, NONE) == (153 | 10 << 9));
+    name[0] = 0;
+    CHECK(!call(sounds, 3, (u32[]){48000, 0, 0, 0}, 16, (Buffers){.b = name, .nb = 0x100}) && out_handle && name[0] == 'D');
+    CHECK(out_data[0] == (48000 | 2ull << 32) && out_data[1] == (2 | 1ull << 32));
+    const u32 sound = out_handle;
+    CHECK(!call(sound, 4, 0, 0, NONE) && out_handle);
+    u32 event = out_handle;
+    u64 o[2], tags[4], all[8], n = 0;
+    static short samples[960 * 2];  // 20 ms
+    const u64 buffer[5] = {0, (u64)samples, sizeof samples, sizeof samples, 0};
+    for (u64 tag = 101; tag < 106; tag++) CHECK(!call(sound, 7, &tag, 8, (Buffers){.a = buffer, .na = sizeof buffer}));
+    CHECK(!call(sound, 0, 0, 0, NONE) && (u32)out_data[0] == 1 && !call(sound, 9, 0, 0, NONE) && (u32)out_data[0] == 5);
+    CHECK(svc_wait(0, (u64)&event, 1, 30000000, 0, 0, o) == 0xEA01 && !given_back(sound, tags, 4));  // not started: nothing moves
+    const u64 start = ticks_now();
+    CHECK(!call(sound, 1, 0, 0, NONE) && !call(sound, 0, 0, 0, NONE) && !(u32)out_data[0]);
+    CHECK(!call(sound, 6, (u64[]){105}, 8, NONE) && (u8)out_data[0] && !call(sound, 6, (u64[]){99}, 8, NONE) && !(u8)out_data[0]);
+    while (n < 4) {
+        CHECK(!svc_wait(0, (u64)&event, 1, 5000000000, 0, 0, o));
+        svc_reset(event, 0, 0, 0, 0, 0, 0);
+        const u32 k = given_back(sound, tags, 4);
+        for (u32 i = 0; i < k && n < 8; i++) all[n++] = tags[i];
+    }
+    const u64 took = ticks_now() - start;  // four buffers: 80 ms
+    CHECK(took >= 19200 * 79 && took < 19200 * 3000 && all[0] == 101 && all[1] == 102 && all[2] == 103 && all[3] == 104);
+    CHECK(!call(sound, 10, 0, 0, NONE) && out_data[0] >= 960 * 4);
+    CHECK(!call(sound, 2, 0, 0, NONE) && !call(sound, 9, 0, 0, NONE) && !(u32)out_data[0]);  // stopped: all come back
+    CHECK(n + given_back(sound, tags, 4) == 5 && !given_back(sound, tags, 4) && !tags[0]);
+    u32 full = 0;
+    for (u64 tag = 1; tag < 40 && !full; tag++) if ((full = call(sound, 7, &tag, 8, (Buffers){.a = buffer, .na = sizeof buffer}))) CHECK(tag == 33);
+    CHECK(full == (153 | 8 << 9));
+    CHECK(!svc_close(sound, 0, 0, 0, 0, 0, 0));
+
+    const u32 microphones = get_service("audin:u\0");
+    CHECK(!call(microphones, 2, 0, 0, (Buffers){.b = name, .nb = 0x100}) && !(u32)out_data[0]);
+    CHECK(call(microphones, 3, (u32[]){0, 0, 0, 0}, 16, NONE) == (153 | 1 << 9));
+    CHECK(!call(get_service("audren:u"), 2, (u64[]){0}, 8, NONE) && out_handle && call(out_handle, 15, (u64[]){0}, 8, NONE) == (153 | 513 << 9));
+}
+
 extern u64 nvnBootstrapLoader(u64);
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
@@ -449,6 +494,7 @@ EXPORT void nnMain(u64 test) {
     saves();
     applet();
     network();
+    audio();
     threads();
     service();
     tiny_service();

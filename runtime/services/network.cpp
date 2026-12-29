@@ -11,25 +11,10 @@
 #include <utility>
 #include <vector>
 
-#include "../core/core.hpp"
-
-extern "C" {
-#include "ipc.h"
-}
+#include "answer.hpp"
 
 namespace {
 constexpr uint32_t kWifiOff = 110 | 1111 << 9, kNoSslConnection = 123 | 208 << 9;
-
-template <class T> T in(const IpcReq *r, uint32_t at) {
-    T v{};
-    if (at + sizeof v <= r->data_size) std::memcpy(&v, r->data + at, sizeof v);
-    return v;
-}
-template <class T> void out(IpcResp *r, uint32_t at, T v) {
-    std::memcpy(r->data + at, &v, sizeof v);
-    resp_size(r, at + sizeof v);
-}
-uint8_t *host(const IpcBuf *b) { return reinterpret_cast<uint8_t *>(b->addr); }
 
 // Says once per command that it was answered in general terms only.
 void note(const char *service, uint32_t command, const char *answer) {
