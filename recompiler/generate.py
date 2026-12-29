@@ -6,7 +6,7 @@ Built on LASRecomp's lifter and function emitter (reference/LASRecomp/tools, MIT
   - functions are found without frame descriptions, from the branch instructions alone, in little memory;
   - files are made in parts by several processes, so memory use grows with the input, not with the output;
   - jump tables are read from the code that uses them (jump_tables.py), so that most need no jump-to-anywhere fallback;
-  - exclusive pairs (LDXP / STXP) are translated;
+  - exclusive pairs (LDXP / STXP) are translated, and returns written as `br x30` are recognised;
   - nothing of LASRecomp's game (patches, hooks, randomizer) takes part.
 
 Usage: generate.py <out folder> name=file [name=file ...] [--jobs N] [--base 0x7000000000]
@@ -156,6 +156,10 @@ class Module(gen.Module):
         return self.tables.get(br_pc)
 
     def render(self, entry, end):
+        first = (entry - self.lo) // 4
+        for i, w in enumerate(self.words[first:(end - self.lo) // 4], first):
+            if w & 0xFFFFFC1F == 0xD61F0000 and jump_tables.is_return(self.code, self.lo + i * 4, entry):
+                self.words[i] = 0xD65F03C0
         labels, _ext, tables = self.scan(entry, end)
         if tables and 'all' not in tables.values():
             tables = Resolved(tables)

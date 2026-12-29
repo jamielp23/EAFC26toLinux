@@ -66,9 +66,29 @@ class JumpTables(unittest.TestCase):
         t = self.resolve(code, 40)
         self.assertEqual((t.targets, t.base), (None, LO + 41 * 4))
 
+    def test_returns_without_ret(self):
+        BR30, MOV, BR4, CALL = 0xD61F03C0, 0xAA1E03E4, 0xD61F0080, 0x94000010  # br x30; mov x4, x30; br x4; bl
+        for w, expected in (([NOP, BR30], True), ([MOV, CALL, BR4], True), ([CALL, BR30], False), ([CALL, MOV, BR4], False),
+                            ([CALL, 0xA8C17BFD, BR30], True),     # ldp x29, x30, [sp], #0x10
+                            ([CALL, 0xF84107FE, BR30], True),     # ldr x30, [sp], #0x10
+                            ([0xF940001E, BR30], False),          # ldr x30, [x0]
+                            ([0xAA0003FE, BR30], False), ([NOP, BR4], False)):  # mov x30, x0
+            code = jump_tables.Code(w, LO, lambda a, n: None)
+            self.assertEqual(jump_tables.is_return(code, LO + (len(w) - 1) * 4, LO), expected, [hex(x) for x in w])
+
     def test_what_a_call_changes(self):
         for w in (0x94000010, 0xD63F00A0):  # bl; blr x5
             self.assertEqual([r for r in range(31) if jump_tables.writes(w, r)], [0, 1, 30])
+
+    def test_which_registers_change(self):
+        for w, r in ((0x4EB28FDE, []),              # mul v30.4s, v30.4s, v18.4s
+                     (0x0E043C1E, [30]),            # umov w30, v0.s[0]
+                     (0x1E220C23, []), (0x9E660003, [3]), (0x1E380003, [3]), (0x1E220003, []),  # fcsel; fmov x3, d0; fcvtzs; scvtf
+                     (0x7A4D1B85, []),              # ccmp w28, #13, #5, ne
+                     (0x4CDF7000, [0]), (0x4C407000, []),  # ld1 {v0.16b}, [x0], #16; the same without the write-back
+                     (0xA8C17BFD, [29, 30]), (0xF9400001, [1]), (0xF9000001, []), (0xC8027C01, [1, 2, 31])):
+            self.assertEqual([x for x in range(32) if jump_tables.writes(w, x)] if w != 0xA8C17BFD else
+                             [x for x in range(31) if jump_tables.writes(w, x)], r, hex(w))
 
     def test_other_indirect_branches(self):
         w = [0xF9400008, 0xD61F0100, RET, NOP]  # ldr x8, [x0]; br x8

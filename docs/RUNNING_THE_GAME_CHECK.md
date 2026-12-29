@@ -1,0 +1,74 @@
+# Running the game check on SteamOS
+
+What it does: translates the game's program to C, compiles it for x86-64, loads it, and compares thousands of its functions with
+the original on an emulated Switch processor. It does not start the game.
+
+SteamOS keeps its system files read-only, so the tools go into a container with Ubuntu. Nothing on the system itself changes.
+Needs about 10 GB of free disk space, and an internet connection for the set-up.
+
+## 1. Files
+
+Make a folder `fc26/game` in your home folder and put three files in it, all from the same version of the game:
+
+| File | From |
+|---|---|
+| `main` | ExeFS |
+| `sdk` | ExeFS |
+| `Engine.Render.Core2.PlatformNvn.nro` | RomFS |
+
+The rest of the ExeFS may be there too. The other RomFS files are not needed.
+
+## 2. Container
+
+In Desktop Mode, open Konsole:
+
+```bash
+podman run -it --name fc26 -v "$HOME/fc26:/work" -w /work docker.io/library/ubuntu:24.04 bash
+```
+
+The prompt now begins with `root@`. That is the container; it sees only the folder `fc26`.
+
+```bash
+apt update && apt install -y git clang lld python3-venv
+```
+
+```bash
+git clone -b claude/funny-turing-jk08uc https://github.com/jamielp23/EAFC26toLinux project
+```
+
+```bash
+cd project && python3 -m venv .venv && .venv/bin/pip install lz4 capstone unicorn
+```
+
+## 3. Run
+
+```bash
+.venv/bin/python tests/game/run_game.py ../game
+```
+
+If it is stopped, the same command goes on where it was. `--jobs 8` compiles fewer files at once, if the PC becomes too slow to use or
+runs out of memory.
+
+## 4. Result
+
+`fc26/project/generated/game/report.json`. It holds counts, times, addresses and register values. **Do not share anything else from
+that folder**: it is made from the game's code.
+
+## Later
+
+To go back into the container after closing it, and to get a newer version of the project:
+
+```bash
+podman start -ai fc26
+```
+
+```bash
+cd /work/project && git pull
+```
+
+## What the check can and cannot show
+
+A function gets made-up arguments: pointers into a small piece of memory filled with pointers, small numbers and floats. Most functions need
+real game objects and stop with a memory fault in the emulator; they are counted as not comparable. For the others, every register
+and all memory written must be the same. Only the paths that such arguments reach are checked, so equal results are strong
+evidence for the translation of each instruction, and none for whether the game starts.

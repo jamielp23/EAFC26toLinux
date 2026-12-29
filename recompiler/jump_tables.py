@@ -41,11 +41,16 @@ def writes(w, r):
         back = (w >> 23 & 1 if pair else w & 0x3B200400 == 0x38000400) and w >> 5 & 31 == r
         if w & 0x3F000000 == 0x08000000:  # exclusive: also the status register
             return r in (w & 31, w >> 10 & 31, w >> 16 & 31)
+        if w & 0xBE000000 == 0x0C000000:  # ld1 to st4: only the base, if it is written back
+            return bool(w >> 23 & 1 and w >> 5 & 31 == r)
         load = w >> 22 & 1 if pair else w >> 22 & 3 or w & 0x3B000000 == 0x18000000
         return bool(back or load and not vector and (w & 31 == r or pair and w >> 10 & 31 == r))
     if top & 14 == 10:  # branches and system: only mrs writes
         return w & 0xFFF00000 == 0xD5300000 and w & 31 == r
-    return w & 31 == r
+    if top & 7 == 7:  # floating point and vectors: only these write a general register
+        to_int = w & 0x5F20FC00 == 0x1E200000 and w >> 16 & 7 not in (2, 3, 7) or w & 0x5F3E0000 == 0x1E180000  # fcvt*, fmov
+        return bool(to_int or w & 0xBFE0EC00 == 0x0E002C00) and w & 31 == r  # smov, umov
+    return w & 31 == r and w & 0x3FE00000 != 0x3A400000  # (ccmp, ccmn: these bits are flags)
 
 
 class Code:
@@ -121,6 +126,22 @@ class Code:
                     same.add(w & 31)
             a -= 4
         return None
+
+
+def is_return(code, br, entry):
+    """Whether the br at `br` returns to the caller, as hand-written assembly does it: br x30, or br xN after mov xN, x30, while
+    x30 is as the caller left it, or was loaded back from the stack."""
+    r, at = code.word(br) >> 5 & 31, br
+    if r != 30:
+        at = code.definition(r, br, entry)
+        if at is None or code.word(at) & 0xFFFFFFE0 != 0xAA1E03E0:
+            return False
+    made = code.definition(30, at, entry)
+    if made is None:
+        return True
+    w = code.word(made)
+    pair, single = w & 0x7E400000 == 0x28400000 and w >> 30 == 2, w & 0xFFC00000 in (0xF9400000, 0xF8400000)
+    return (pair or single) and w >> 5 & 31 == 31
 
 
 def index_load(w):

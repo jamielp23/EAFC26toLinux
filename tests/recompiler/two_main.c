@@ -80,6 +80,12 @@ swap: { u64 t = a; a = b; b = t + 1; } goto next;
 stop: a = mix(a, b); goto next;
 }
 
+// assembly that returns without RET
+__asm__(".text\n.p2align 2\nodd_leaf: add x0, x0, x1\n br x30\n"
+        "odd_outer: mov x4, x30\n bl odd_leaf\n eor x0, x0, x1, lsl #3\n br x4\n");
+__attribute__((visibility("hidden"))) extern u64 odd_outer(u64, u64) __asm__("odd_outer");
+EXPORT u64 t_odd_return(u64 seed, u64 n) { return mix(odd_outer(seed, n), odd_outer(n, seed)); }
+
 u64 started __attribute__((visibility("default")));
 __attribute__((constructor)) static void init(void) { started = mix(rend_constants[1], 5); }
 EXPORT u64 t_started(u64 seed, u64 n) { return mix(started, seed + n); }

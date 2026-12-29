@@ -8,4 +8,4 @@
   `PYTHONDONTWRITEBYTECODE=1` when importing its tools.
 - Reports separate Confirmed, Probable and Unknown. A feature is done when its check in the roadmap has run and passed.
 - Checks: `python3 -m unittest discover -s tests/analysis`, the same for `tests/recompiler`, `python3 tests/recompiler/run_modules.py`
-  and `python3 tests/recompiler/run_e2e.py`. `ctest` runs all four (see `README.md`).
+  and `python3 tests/recompiler/run_e2e.py`. `ctest` runs them all, and the game check on test modules (see `README.md`).

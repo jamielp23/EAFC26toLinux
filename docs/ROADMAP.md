@@ -24,7 +24,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 
 | Step | Check | State |
 |---|---|---|
-| 1. Loader and generator: packed relocations, any number of modules, larger layout | End-to-end test with two modules through the project's own loader | **Done**, 20 of 20 |
+| 1. Loader and generator: packed relocations, any number of modules, larger layout | End-to-end test with two modules through the project's own loader | **Done**, 24 of 24 |
 | 2. Function discovery without frame descriptions | At least 99% of described functions found with the descriptions hidden | OpenCV 99.96%: **done**. LLVM 91.3%: the target was wrong for it, because 10,381 of its functions are missed and at most 162 of those are referred to by any code. Counting only functions that are referred to: 99.85% |
 | 3. Generator that works in parts | LLVM library within 3 GB | **Done**: 0.76 GB in the largest process (was 6.2 GB). The output is meant to differ from LASRecomp's: fewer false functions |
 | 4. General jump table analysis | At least 95% resolved on both libraries | **Done**: OpenCV 100%, LLVM 97.8% (LASRecomp: 0% and 0.1%) |
@@ -35,5 +35,6 @@ Left for later, and reported by the loader or generator rather than hidden: thre
 
 ## Next step
 
-Run `recompiler/generate.py` on `main`, `sdk` and the renderer. It writes C made from the game's code, so its output stays on the owner's
-computer, in `generated/`, which Git ignores.
+Run `tests/game/run_game.py` on the game, on the owner's Linux PC: [RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md). It is tested on
+open-source libraries only so far. Everything it makes stays on that PC, in `generated/`, which Git ignores; only `report.json` is
+meant to be shared.

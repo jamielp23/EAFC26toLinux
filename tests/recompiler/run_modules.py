@@ -23,7 +23,7 @@ from elf2nso import convert, to_nro  # noqa: E402
 from nso_image import open_module  # noqa: E402
 
 HOST_MIX, STACK = 0x6FFF000000, 0x6FE0000000
-JOBS = [(k, s, n) for k, n in (('t_cross', 400), ('t_pointers', 2000), ('t_pair', 600), ('t_threaded', 5000), ('t_started', 1))
+JOBS = [(k, s, n) for k, n in (('t_cross', 400), ('t_pointers', 2000), ('t_pair', 600), ('t_threaded', 5000), ('t_started', 1), ('t_odd_return', 3))
         for s in (1, 7, 123456789, 0xFFFFFFFF)]
 
 
