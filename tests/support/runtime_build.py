@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/saves.cpp',
-       'services/modules.cpp', 'services/additions.cpp']
+       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp']
 THEIRS = ['kernel.c', 'ipc.c', 'romfs_build.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')]
 INCLUDE = [os.path.join(ROOT, 'runtime', d) for d in ('include', 'loader', 'core')] + [LAS]
 

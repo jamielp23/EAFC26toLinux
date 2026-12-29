@@ -191,7 +191,7 @@ static void tiny_service(void) {
 // ---- files
 typedef struct { const void *x, *a; void *b; u64 nx, na, nb; } Buffers;
 static u64 out_data[16];
-static u32 out_handle;
+static u32 out_handle, second_handle;
 static void address(u32 *w, u64 a, u64 n) { w[0] = n, w[1] = (u32)a, w[2] = (a >> 32 & 15) << 28 | (a >> 36 & 7) << 2; }
 static u32 call(u32 handle, u32 command, const void *in, int size, Buffers b) {
     u32 *m = (u32 *)thread_region();
@@ -206,7 +206,8 @@ static u32 call(u32 handle, u32 command, const void *in, int size, Buffers b) {
     for (int i = 0; i < size; i++) ((char *)&m[n + 4])[i] = ((const char *)in)[i];
     if (svc_request(handle, 0, 0, 0, 0, 0, 0)) return ~0u;
     out_handle = m[1] >> 31 ? m[3] : 0;
-    n = m[1] >> 31 ? 4 : 4;
+    n = m[4] == 0x4F434653 ? 4 : 8;  // (more than one handle moves the answer)
+    second_handle = n == 8 ? m[4] : 0;
     for (int i = 0; i < 16; i++) out_data[i] = ((u64 *)&m[n + 4])[i];
     return m[n + 2];
 }
@@ -369,6 +370,52 @@ static void applet(void) {
     CHECK(!call(proxy, 1, 0, 0, NONE) && !call(out_handle, 91, 0, 0, NONE) && out_handle);
 }
 
+// The network of a console with Wi-Fi off: the SDK gets every object it asks for, and nobody can be reached.
+static void network(void) {
+    const u32 off = 110 | 1111 << 9;
+    CHECK(!call(get_service("nifm:u"), 5, (u64[]){0}, 8, NONE) && out_handle);
+    const u32 general = out_handle;
+    CHECK(!call(general, 4, (u32[]){2}, 4, NONE) && out_handle);
+    const u32 wish = out_handle;
+    CHECK(!call(wish, 2, 0, 0, NONE) && out_handle && second_handle && out_handle != second_handle);
+    u32 changed = out_handle;
+    u64 o[2];
+    CHECK(svc_wait(0, (u64)&changed, 1, 0, 0, 0, o) == 0xEA01);
+    CHECK(!call(wish, 4, 0, 0, NONE) && !svc_wait(0, (u64)&changed, 1, 0, 0, 0, o));
+    CHECK(!call(wish, 0, 0, 0, NONE) && (u32)out_data[0] == 1 && call(wish, 1, 0, 0, NONE) == off);
+    CHECK(call(general, 18, 0, 0, NONE) == off && !call(general, 21, 0, 0, NONE) && !(u8)out_data[0]);
+
+    const u32 bsd = get_service("bsd:u");
+    CHECK(!call(bsd, 0, (u64[]){0, 0, 0, 0}, 32, NONE) && !out_data[0]);
+#define ANSWER(value, error) (out_data[0] == ((u32)(value) | (u64)(error) << 32))
+    CHECK(!call(bsd, 2, (u32[]){2, 1, 0}, 12, NONE) && !(out_data[0] >> 32));
+    const u32 stream = out_data[0];
+    CHECK(!call(bsd, 2, (u32[]){2, 2, 0}, 12, NONE) && !(out_data[0] >> 32) && (u32)out_data[0] != stream);
+    const u32 datagram = out_data[0];
+    static u8 address[16] = {16, 2, 0, 80, 10, 0, 0, 1}, back[16];
+    CHECK(!call(bsd, 14, &stream, 4, (Buffers){.a = address, .na = 16}) && ANSWER(-1, 101));
+    CHECK(!call(bsd, 13, &datagram, 4, (Buffers){.a = address, .na = 16}) && ANSWER(0, 0));
+    CHECK(!call(bsd, 16, &datagram, 4, (Buffers){.b = back, .nb = 16}) && ANSWER(0, 0) && (u32)out_data[1] == 16 && back[3] == 80 && back[4] == 10);
+    CHECK(!call(bsd, 20, (u32[]){datagram, 4, 0x800}, 12, NONE) && !call(bsd, 20, (u32[]){datagram, 3, 0}, 12, NONE) && ANSWER(0x800, 0));
+    CHECK(!call(bsd, 8, (u32[]){datagram, 0}, 8, (Buffers){.b = back, .nb = 16}) && ANSWER(-1, 11));
+    static u32 wanted[4], got[4];
+    wanted[0] = stream, wanted[1] = 5, wanted[2] = datagram, wanted[3] = 5;
+    CHECK(!call(bsd, 6, (u32[]){2, 1000}, 8, (Buffers){.a = wanted, .na = 16, .b = got, .nb = 16}) && ANSWER(1, 0) && got[1] == 5 && got[3] == (5 | 4 << 16));
+    CHECK(!call(bsd, 6, (u32[]){1, 5}, 8, (Buffers){.a = wanted, .na = 8, .b = got, .nb = 8}) && ANSWER(0, 0));  // after 5 ms
+    CHECK(!call(bsd, 26, &stream, 4, NONE) && ANSWER(0, 0) && !call(bsd, 26, &stream, 4, NONE) && ANSWER(-1, 9));
+    CHECK(!call(bsd, 26, &datagram, 4, NONE) && ANSWER(0, 0));
+    CHECK(!call(get_service("sfdnsres"), 6, 0, 0, NONE) && (u32)out_data[0] && !(u32)out_data[1]);
+
+    const u32 tls = get_service("ssl\0\0\0\0");
+    CHECK(!call(tls, 5, (u32[]){3}, 4, NONE) && !call(tls, 0, (u64[]){1, 0}, 16, NONE) && out_handle);
+    CHECK(!call(out_handle, 2, 0, 0, NONE) && out_handle && call(out_handle, 8, 0, 0, NONE) == (123 | 208 << 9));
+    static u8 random[32];
+    CHECK(!call(get_service("csrng\0\0"), 0, 0, 0, (Buffers){.b = random, .nb = 32}));
+    int different = 0;
+    for (int i = 1; i < 32; i++) different += random[i] != random[0];
+    CHECK(different);
+}
+
 extern u64 nvnBootstrapLoader(u64);
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
@@ -382,6 +429,7 @@ EXPORT void nnMain(u64 test) {
     game_files();
     saves();
     applet();
+    network();
     threads();
     service();
     tiny_service();
