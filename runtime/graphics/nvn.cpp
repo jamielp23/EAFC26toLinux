@@ -50,9 +50,12 @@ void shaders(const uint64_t *x) {  // (program, count, data)
         if (!(p->stage_mask >> i & 1)) continue;
         const uint32_t *control = reinterpret_cast<const uint32_t *>(s.control);
         static std::atomic<int> shown;
-        if (shown++ < 3)
+        if (shown++ < 8) {
             LOG("[nvn] shader of stage %d: control section begins %x %x %x %x, code begins %x, constants at %x, %x bytes\n", i, control[0], control[1], control[2], control[3],
                 LD32(s.code_addr), s.const_offset, s.const_size);
+            LOG("[nvn]   header: %x %x %x %x %x %x %x\n", LD32(s.code_addr + 4), LD32(s.code_addr + 8), LD32(s.code_addr + 12), LD32(s.code_addr + 16), LD32(s.code_addr + 20),
+                LD32(s.code_addr + 24), LD32(s.code_addr + 28));
+        }
         // How much may be read: up to the constants behind it, if that is where they are, and never past the mapped memory.
         uint64_t limit = 0x40000;
         if (s.const_size && s.const_offset > 0x80 && s.const_offset < limit) limit = s.const_offset;
@@ -89,6 +92,8 @@ uint64_t nvn_function(std::string_view name) {
     HostFn fn = theirs(name);
     for (size_t i = 0; i < std::size(kAdded); i++)
         if (name == kAdded[i].name) fn = kThen[i];
+    // Only a debugger would show a label. LASRecomp reads it here, but FC 26 passes something that is no text (the number 2 was seen).
+    if (name == "nvnTextureSetDebugLabel") fn = [](Cpu *) {};
     if (name == "nvnBootstrapLoader") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[0])); };
     if (name == "nvnDeviceGetProcAddress") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[1])); };
     std::lock_guard l(g_lock);

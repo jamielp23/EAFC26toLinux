@@ -31,9 +31,23 @@ std::set<uint64_t> g_seen;
 std::string g_folder;
 struct Count { unsigned seen = 0, translated = 0, memory = 0; } g_count[6];
 std::map<std::string, unsigned> g_reasons;
+std::map<uint64_t, unsigned> g_starts;
 bool g_busy = false;
 
 uint64_t word(const uint8_t *p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
+
+// Where the instructions of a compute shader begin. With the older SDK of LASRecomp's game that is at once; FC 26's have a header that
+// begins with 0x12345679, whose length is not known: they begin at the first place from which on, without a gap, an EXIT is reached.
+uint64_t start_of(const uint8_t *code, uint64_t limit) {
+    if (limit < 8 || uint32_t(word(code)) != 0x12345679) return 0;
+    for (uint64_t start = 0x20; start < std::min<uint64_t>(limit, 0x400); start += 0x20)
+        for (uint64_t at = start, i = 0; at + 8 <= limit; at += 8, i++) {
+            const uint64_t w = word(code + at);
+            if (!w || (i % 4 == 0 && w >> 63)) break;  // (each fourth word holds timing: 63 bits)
+            if (i % 4 && (w & 0xFFF0000000000000) == 0xE300000000000000) return start;
+        }
+    return ~0ull;
+}
 
 // Where the instructions end, by the translator's own rule: a branch to itself after the last one, or an empty word.
 uint64_t end_of(const uint8_t *code, uint64_t limit, int stage) {
@@ -104,6 +118,12 @@ void shader_folder(const char *folder) {
 }
 
 void shader_seen(const uint8_t *code, uint64_t limit, int stage) {
+    if (stage == STAGE_COMPUTE) {
+        const uint64_t start = start_of(code, std::min(limit, kMost));
+        std::lock_guard l(g_lock);
+        if (g_starts[start]++ == 0) LOG("[shaders] a compute shader's code begins %#llx bytes in%s\n", (unsigned long long)start, start == ~0ull ? ": not found" : "");
+        if (start != ~0ull) code += start, limit -= start;
+    }
     const uint64_t size = end_of(code, std::min(limit, kMost), stage);
     uint64_t h = 0xcbf29ce484222325 ^ uint64_t(stage);
     for (uint64_t i = 0; i < size; i++) h = (h ^ code[i]) * 0x100000001b3;

@@ -582,6 +582,14 @@ static void graphics(void) {
         CHECK(NVN(ProgramInitialize, p, &device) == 1 && NVN(ProgramSetShaders, p, 1, data) == 1);
     }
 
+    {   // Compute shaders of newer SDKs have a header of their own
+        u8 *at = pool_memory + 0x3000;
+        *(u32 *)at = 0x12345679, *(u32 *)(at + 4) = 9, *(u32 *)(at + 0x24) = 0x1000;
+        for (int k = 0; k < 4; k++) ((u64 *)(at + 0x100))[k] = code[k];
+        const u64 data[2] = {(u64)at, (u64)control};
+        CHECK(NVN(ProgramSetShaders, &program[2], 1, data) == 1);
+    }
+
     // A list longer than its memory, with everything in it that the processor can see
     CHECK(NVN(CommandBufferInitialize, &commands, &device) == 1);
     NVN(CommandBufferSetMemoryCallback, &commands, out_of_memory), NVN(CommandBufferSetMemoryCallbackData, &commands, &pool);
@@ -614,6 +622,7 @@ static void graphics(void) {
     NVN(TextureBuilderSetSize2D, &builder, 64, 64), NVN(TextureBuilderSetFormat, &builder, 0x25), NVN(TextureBuilderSetStorage, &builder, &pool, 0x20000ull);
     CHECK(NVN(TextureBuilderGetStorageSize, &builder) == 64 * 64 * 4);
     for (int i = 0; i < 2; i++) CHECK(NVN(TextureInitialize, &texture[i], &builder) == 1);
+    NVN(TextureSetDebugLabel, &texture[0], 2ull);  // as FC 26 does it
     const u64 pictures[2] = {(u64)&texture[0], (u64)&texture[1]};
     NVN(WindowBuilderSetDevice, &builder, &device), NVN(WindowBuilderSetDefaults, &builder), NVN(WindowBuilderSetNativeWindow, &builder, layer.space[1]);
     NVN(WindowBuilderSetTextures, &builder, 2, pictures);

@@ -51,6 +51,12 @@ Message message_to(const Cpu *c) {
     return {to ? to->name : "?", m[at + 2], kNoAnswer};
 }
 
+// The host functions a thread called last: when one of them crashes, no other trace of it is left.
+struct HostCall { const char *name; uint64_t x[4], from; };
+constexpr unsigned kHostCalls = 8;
+thread_local HostCall t_host[kHostCalls];
+thread_local unsigned t_host_count;
+
 GuestFn find(uint64_t a) {
     for (uint64_t i = 0; i < rt_module_count; i++) {
         const RtModule &m = rt_modules[i];
@@ -70,6 +76,7 @@ unsigned slot(uint64_t pc) { return unsigned((pc >> 4) ^ (pc >> 14)) & (kCache -
     if (pc - HLE_BASE < HLE_SIZE && !(pc & 15) && (pc - HLE_BASE) / 16 < g_host.size()) {
         Host &h = g_host[(pc - HLE_BASE) / 16];
         h.calls.fetch_add(1, std::memory_order_relaxed);
+        t_host[t_host_count++ % kHostCalls] = {h.name.c_str(), {c->x[0], c->x[1], c->x[2], c->x[3]}, c->x[30]};
         if (!h.fn) FATAL("the game needs %s, which the runtime does not have yet (called from %s)\n", h.name.c_str(), describe(c->x[30]).c_str());
         [[clang::musttail]] return h.fn(c);
     }
@@ -260,6 +267,11 @@ void rt_fatal_trace(void) {
         for (int i = 0; i < 31; i += 4)
             LOG("[fatal]   x%-2d %016llx %016llx %016llx %016llx\n", i, (unsigned long long)c->x[i], (unsigned long long)c->x[i + 1], (unsigned long long)c->x[i + 2],
                 (unsigned long long)(i + 3 < 31 ? c->x[i + 3] : 0));
+    }
+    for (unsigned i = t_host_count > kHostCalls ? t_host_count - kHostCalls : 0; i < t_host_count; i++) {
+        const HostCall &h = t_host[i % kHostCalls];
+        LOG("[fatal]   called %s(%llx, %llx, %llx, %llx) from %s\n", h.name, (unsigned long long)h.x[0], (unsigned long long)h.x[1], (unsigned long long)h.x[2],
+            (unsigned long long)h.x[3], describe(h.from).c_str());
     }
     plat_print_backtrace();
     stop(3);
