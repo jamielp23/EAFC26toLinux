@@ -34,5 +34,7 @@ void vulkan_later(std::function<void()> f);
 void vulkan_end();
 
 bool vulkan_picture(NvnTexture *t, std::vector<uint8_t> &rgb);  // what a texture shows, three bytes for each place
+void vulkan_look_at(float x, float y);  // a place of a picture of 1920 by 1080: the report says which draws change it, in the frames where that is on
+void vulkan_look(bool on);
 void vulkan_report();
 }  // namespace nx

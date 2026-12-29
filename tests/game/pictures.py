@@ -23,13 +23,14 @@ def png(path, w, h, rows):
 
 
 def smaller(w, h, pixels):
-    """Every n-th pixel of every n-th row."""
+    """The mean of every n by n pixels, so that thin lines and small letters stay (what does not fill a square at the edges is left out)."""
     n = max(1, -(-w // WIDTH))
-    rows = []
-    for y in range(0, h, n):
-        row = bytearray(-(-w // n) * 3)
+    rows, wide = [], w // n
+    for y in range(0, h - n + 1, n):
+        row = bytearray(wide * 3)
         for c in range(3):
-            row[c::3] = pixels[y * w * 3 + c:(y + 1) * w * 3:n * 3]
+            parts = [pixels[(y + j) * w * 3 + i * 3 + c:((y + j) * w + wide * n) * 3:n * 3] for j in range(n) for i in range(n)]
+            row[c::3] = bytes(v // (n * n) for v in map(sum, zip(*parts)))
         rows.append(bytes(row))
     return rows
 

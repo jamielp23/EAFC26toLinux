@@ -122,6 +122,8 @@ def main():
     with open(os.path.join(out, 'modules.json')) as f:
         shaders += [card(), f'[start] {pictures.finish(seen)} pictures of frames kept']
         shaders.append(f"[start] setjmp is marked in {sum(m['stats'].get('setjmp', 0) for m in json.load(f))} places")
+    fault += [x[:900] for x in lines if x.startswith('[pixel]')][:1500]
+    lines = [x for x in lines if not x.startswith('[pixel]')]
     kept = lines if len(lines) <= FIRST + LAST else lines[:FIRST] + [f'... {len(lines) - FIRST - LAST} lines left out ...'] + lines[-LAST:]
     report = os.path.join(out, 'start-report.txt')
     with open(report, 'w', encoding='utf-8') as f:

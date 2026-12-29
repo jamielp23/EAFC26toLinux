@@ -260,12 +260,16 @@ static bool x_instruction(Ctx *c, uint64_t w) {
         sp(&c->body, "    { uint q = atomic%s(smem[((%s + 0x%xu) >> 2) & %uu], %s);\n", names[what], R(a), (uint32_t)bits(w, 30, 22) * 4, X_SHARED_WORDS - 1, R((int)bits(w, 20, 8)));
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = q;\n", d); }
         sp(&c->body, "    }\n");
-    } else if ((op & 0xFFF8) == 0x5BD8) {  // LEA.HI: the upper word of a 64-bit number moved to the left, and another added
-        const int scale = (int)bits(w, 28, 5);
-        if (bits(w, 38, 1) || bits(w, 47, 1) || (op & 7) != PT) { fail(c, "LEA.HI with a carry or a condition"); return true; }
+    } else if ((op & 0xFFF8) == 0x5BD8 || (op & 0xFC00) == 0x1800) {  // LEA.HI: the upper word of a 64-bit number moved to the left, and another added
+        const bool constant = (op & 0xFC00) == 0x1800;  // (the other from a constant buffer)
+        const int scale = constant ? (int)bits(w, 51, 5) : (int)bits(w, 28, 5);
+        char other[256];
+        if (constant) cbuf_ref(c, (int)bits(w, 34, 5), bits(w, 20, 14) * 4, NULL, other);
+        else snprintf(other, sizeof other, "%s", R((int)bits(w, 20, 8)));
+        if (bits(w, constant ? 57 : 38, 1) || bits(w, 47, 1) || bits(w, 48, 3) != PT) { fail(c, "LEA.HI with a carry or a condition"); return true; }
         sp(&c->body, "    { uint64_t v = packUint2x32(uvec2(%s, %s));\n", R(a), R((int)bits(w, 39, 8)));
-        if (bits(w, 37, 1)) sp(&c->body, "      v = ~v + uint64_t(1);\n");
-        if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = %s + uint(v >> %d);\n", d, R((int)bits(w, 20, 8)), scale ? 32 - scale : 0); }
+        if (bits(w, constant ? 56 : 37, 1)) sp(&c->body, "      v = ~v + uint64_t(1);\n");
+        if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = %s + uint(v >> %d);\n", d, other, scale ? 32 - scale : 0); }
         sp(&c->body, "    }\n");
     } else if ((op & 0xFFF8) == 0x50D8) {  // VOTE among the invocations that run together (the console: 32, here what the driver has)
         static const char *const names[3] = {"subgroupAll", "subgroupAny", "subgroupAllEqual"};

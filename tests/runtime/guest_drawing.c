@@ -185,6 +185,17 @@ static void drawing(void) {
     PIXEL(2, 8, 1, 1, 0xFF00FF00), PIXEL(2, 8, 5, 1, 0xFF0000FF), PIXEL(2, 8, 2, 6, 0xFF00FF00);
     PIXEL(3, 8, 0, 0, given[0]), PIXEL(3, 8, 7, 0, given[3]), PIXEL(3, 8, 0, 7, given[12]), PIXEL(3, 8, 7, 7, given[15]);
     PIXEL(4, 8, 1, 1, 0xFF00FF00), PIXEL(5, 8, 2, 0, 0xFF011700);  // (three parts of one texel, one of the next)
+    // The fourth byte counts or not as the format says under which a texture is used, not the one it was made with
+    static Object bare;
+    static u32 other_view[10];
+    picture(&bare, 0x98, 8, 8, 1, 0, 0);
+    NVN(TextureViewSetDefaults, other_view), NVN(TextureViewSetFormat, other_view, 0x99);
+    NVN(TexturePoolRegisterTexture, &names, 260, &bare, 0ull), NVN(TexturePoolRegisterTexture, &names, 261, &bare, other_view);
+    for (int i = 0; i < 64; i++) given[0x200 + i] = 0x40102030;
+    record(), inputs(), area(8, 8), CMD(CopyBufferToTexture, given + 0x200, &bare, 0ull, full, 0), CMD(BindProgram, &combined, 0x1Fu);
+    for (int i = 0; i < 2; i++) target(&tiny, 0, 0), CMD(BindTexture, 1, 0, NVN(DeviceGetTextureHandle, &device, 260 + i, 256)), CMD(DrawArrays, 4, all_green, 6), take(&tiny, 8, 8, i);
+    run();
+    PIXEL(0, 8, 3, 3, 0xFF302010), PIXEL(1, 8, 3, 3, 0x40302010);
     // The processor changes the rows, and the next list sees it
     ((u32 *)NVN(TextureGetTextureAddress, &rows))[2] = 0xFF123456;
     record(), inputs(), area(8, 8), target(&tiny, 0, 0), CMD(BindTexture, 1, 0, NVN(DeviceGetTextureHandle, &device, 257, 256)), CMD(BindProgram, &combined, 0x1Fu), CMD(DrawArrays, 4, all_green, 6);

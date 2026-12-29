@@ -116,6 +116,15 @@ int run(int argc, char **argv) {
             if (!controller_presses(argv[i] + 8)) throw LoadError(std::string(a) + ": want for example --press=30:A,45+10:PLUS");
             continue;
         }
+        if (a.starts_with("--look=")) {  // x,y and more after +
+            for (const char *p = argv[i] + 7; *p;) {
+                float x, y;
+                int n = 0;
+                if (std::sscanf(p, "%f,%f%n", &x, &y, &n) < 2) { std::fprintf(stderr, "not understood: %s\n", argv[i]); return 2; }
+                vulkan_look_at(x, y), p += n, p += *p == '+';
+            }
+            continue;
+        }
         if (a == "--draw=no") { draw.draw = false; continue; }
         if (a == "--draw=software") { draw.software = true; continue; }  // also without a graphics card
         if (a == "--draw=checked") { draw.software = draw.validate = true; continue; }

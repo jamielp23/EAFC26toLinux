@@ -5,7 +5,7 @@ the main target?
 
 **Status: early development. There is no playable program, and it is not yet known whether one is possible.** The game's
 own code is recompiled, starts and runs its main loop at 30 frames a second on a desktop PC, so far without a window or sound. It draws
-its loading screen with Vulkan, and does not get further yet. Start with the
+its screens with Vulkan and follows a controller through the screens of a first start. The main menu is not reached yet. Start with the
 [feasibility report](docs/FC26_FEASIBILITY_REPORT.md), then the [roadmap](docs/ROADMAP.md).
 
 | Document | Contents |

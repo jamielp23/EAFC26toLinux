@@ -9,6 +9,8 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <functional>
 #include <map>
@@ -343,6 +345,11 @@ Image *image_of(NvnTexture *t) {
     return m;
 }
 
+// For the report. By format, of textures with four bytes for each place: how many had only 0, only 255 or something else in the fourth. The order
+// of the channels that textures are used with, by format.
+std::map<uint32_t, std::array<unsigned, 3>> g_fourth_kinds;
+std::map<std::pair<uint32_t, uint32_t>, unsigned> g_orders;
+
 // What the program has put into the texture's memory. NVN sees texture and memory as one; here the memory is read when the texture is first used.
 void fill(NvnTexture *t, Image &m) {
     processor_reads();
@@ -377,6 +384,11 @@ void fill(NvnTexture *t, Image &m) {
             if (rows) for (uint32_t y = 0; y < l.hb; y++) std::memcpy(to + uint64_t(y) * l.wb * f.bpb, from + y * t->stride, uint64_t(l.wb) * f.bpb);
             else tegra_deswizzle(from + layer * tegra_layer_size(&t->layout) + l.offset, to, l.wb, l.hb, l.d, f.bpb, l.block_height_log2, l.block_depth_log2);
             if (wider) for (uint64_t i = 0; i < bytes; i++) std::memcpy(s.host + i * 4, to + i * 3, 3), s.host[i * 4 + 3] = 255;
+            if (!layer && !level && f.bpb == 4 && f.bw == 1 && (t->format == 0x25 || t->format == 0x28 || t->format >= 0x98)) {
+                uint64_t none = 0, full = 0;
+                for (uint64_t i = 0; i < bytes; i++) none += !s.host[4 * i + 3], full += s.host[4 * i + 3] == 255;
+                g_fourth_kinds[t->format][none == bytes ? 0 : full == bytes ? 1 : 2]++;
+            }
             const VkBufferImageCopy c{s.offset, 0, 0, {m.aspect, level, layer, 1}, {0, 0, 0},
                                       {std::max(m.width >> level, 1u), std::max(m.height >> level, 1u), std::max(m.depth >> level, 1u)}};
             vkCmdCopyBufferToImage(g_cb, s.buffer, m.image, kLayout, 1, &c);
@@ -437,7 +449,8 @@ VkImageView sampled(NvnTexture *t, const NvnTextureView *v, int kind, bool whole
     }
     if (m.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
         const uint8_t *s = v && v->setmask & 8 ? v->swizzle : t->swizzle;
-        const bool set = s[0] | s[1] | s[2] | s[3], opaque = format_of(t->format).opaque;
+        g_orders[{t->format, uint32_t(s[0] << 12 | s[1] << 8 | s[2] << 4 | s[3])}]++;
+        const bool set = s[0] | s[1] | s[2] | s[3], opaque = format_of(v && v->setmask & 4 ? v->format : t->format).opaque;
         for (int i = 0; i < 4; i++) {
             const uint8_t from = !set || s[i] > 5 ? uint8_t(2 + i) : s[i];  // (0, 1, red, green, blue, alpha: one less than Vulkan's)
             w.swizzle[i] = opaque && from == 5 ? VK_COMPONENT_SWIZZLE_ONE : uint8_t(from + 1);
@@ -779,7 +792,9 @@ void prepare(Bound &b, const Shader &s, int stage, const uint32_t *groups) {
     uint32_t c2[0x680 / 4] = {};
     for (int i = 0; i < 32; i++) if (st.texture[stage][i]) c2[0x20 / 4 + 2 * i] = by_number(st.texture[stage][i], false), sampler_by_number(st.texture[stage][i]);
     for (int i = 0; i < 8; i++) if (st.image[stage][i]) c2[0x120 / 4 + 2 * i] = by_number(st.image[stage][i], true);
-    for (int i = 0; i < 128; i++) if (st.separate[stage][i]) c2[0x168 / 4 + 2 * i] = by_number(st.separate[stage][i], false);
+    // (what an earlier program left at places that this one cannot read is passed over)
+    const int most = info.cbuf_dynamic & 4 ? 128 : std::clamp((int(info.cbuf_size[2]) - 0x168 + 7) / 8, 0, 128);
+    for (int i = 0; i < most; i++) if (st.separate[stage][i]) c2[0x168 / 4 + 2 * i] = by_number(st.separate[stage][i], false);
     for (int i = 0; i < 32; i++) if (st.samplers[stage][i]) c2[0x568 / 4 + 2 * i] = uint32_t(st.samplers[stage][i]), sampler_by_number(st.samplers[stage][i]);
     for (int i = 0; i < std::min(info.ntex, int(kTextures)); i++) {
         const ShaderTexture &t = info.tex[i];
@@ -924,6 +939,79 @@ void clear(uint32_t target, VkImageAspectFlags aspect, const VkClearValue &v) {
     vkCmdClearAttachments(g_cb, 1, &a, 1, &r);
 }
 
+// ---- looking at single places of the picture (--look): which draws change them, with what
+struct Look { float x, y; };  // of a picture of 1920 by 1080
+std::vector<Look> g_looks;
+std::atomic<bool> g_looking{false};
+unsigned g_look_lines = 0;
+using Seen = std::array<uint8_t, 16>;
+
+// The fourth byte of each place of a texture with four, read back from the card once: whether it holds something.
+std::map<uint64_t, std::string> g_fourth;
+void count_fourth(NvnTexture *t) {
+    if (t->target == 10 || t->layout.fmt->bpb != 4 || t->layout.fmt->bw != 1) return;
+    Image &m = *image_of(t);
+    const uint64_t places = uint64_t(m.width) * m.height;
+    if (!m.image || m.type != VK_IMAGE_TYPE_2D || m.aspect != VK_IMAGE_ASPECT_COLOR_BIT || places > 4 << 20 || !g_fourth.try_emplace(t->debug_id).second) return;
+    const Span s = transient(places * 4);
+    if (!s.host) return;
+    const VkBufferImageCopy c{s.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {m.width, m.height, 1}};
+    vkCmdCopyImageToBuffer(g_cb, m.image, kLayout, s.buffer, 1, &c);
+    g_later.push_back([=, id = t->debug_id] {
+        uint64_t none = 0, full = 0;
+        for (uint64_t k = 0; k < places; k++) none += !s.host[4 * k + 3], full += s.host[4 * k + 3] == 255;
+        g_fourth[id] = " (fourth bytes: 0 x" + std::to_string(none) + ", 255 x" + std::to_string(full) + ", others x" + std::to_string(places - none - full) + ")";
+    });
+}
+struct Used { std::string text; uint64_t id; };
+std::vector<Used> used_textures() {
+    std::vector<Used> all;
+    const auto one = [&](uint64_t handle, const char *how, int i) {
+        const NvnTexEntry *e = handle && all.size() < 6 ? texture_entry(handle) : nullptr;
+        if (!e) return;
+        NvnTexture *t = e->tex;
+        const NvnTextureView *v = view_of(*e);
+        const uint8_t *z = v && v->setmask & 8 ? v->swizzle : t->swizzle;
+        char b[160];
+        std::snprintf(b, sizeof b, "; %s %d: %ux%u format %#x as %#x order %u%u%u%u", how, i, t->width, t->height, t->format, v && v->setmask & 4 ? v->format : t->format, z[0], z[1], z[2], z[3]);
+        all.push_back({b, t->debug_id});
+        outside(), count_fourth(t);
+    };
+    for (int i = 0; i < 32; i++) one(st.texture[1][i], "texture", i);
+    for (int i = 0; i < 128; i++) one(st.separate[1][i], "separate", i);
+    return all;
+}
+// Called before a draw and after it, with the same `seen`. The values come in when the card is done.
+void look(std::vector<std::shared_ptr<Seen>> &seen, const std::string &how, const std::vector<Used> &with) {
+    NvnTexture *t = st.targets.n ? st.targets.colour[0] : nullptr;
+    if (!t || t->samples > 1) return;
+    Image &m = *image_of(t);
+    const Part p = part_of(t, m, st.targets.has_view[0] ? &st.targets.views[0] : nullptr);
+    const uint32_t w = std::max(m.width >> p.level, 1u), h = std::max(m.height >> p.level, 1u), bytes = uint32_t(t->layout.fmt->bpb);
+    if (!m.image || m.aspect != VK_IMAGE_ASPECT_COLOR_BIT || m.type != VK_IMAGE_TYPE_2D || bytes > 16 || t->layout.fmt->bw != 1) return;
+    const bool after = !seen.empty();
+    outside(), barrier();
+    for (size_t i = 0; i < g_looks.size(); i++) {
+        const int32_t x = int32_t(g_looks[i].x * float(w) / 1920), y = int32_t(g_looks[i].y * float(h) / 1080);
+        const Span s = transient(16);
+        if (!s.host || uint32_t(x) >= w || uint32_t(y) >= h) { if (!after) seen.push_back({}); continue; }
+        const VkBufferImageCopy c{s.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, p.level, p.layer, 1}, {x, y, 0}, {1, 1, 1}};
+        vkCmdCopyImageToBuffer(g_cb, m.image, kLayout, s.buffer, 1, &c);
+        if (!after) seen.push_back(std::make_shared<Seen>());
+        if (const auto keep = seen[i]; keep && !after) g_later.push_back([=] { std::memcpy(keep->data(), s.host, bytes); });
+        else if (keep) g_later.push_back([=, at = g_looks[i], format = t->format] {
+            if (!std::memcmp(keep->data(), s.host, bytes) || g_look_lines >= 60) return;
+            g_look_lines++;
+            char a[33] = "", b[33] = "";
+            for (uint32_t k = 0; k < bytes; k++) std::snprintf(a + 2 * k, 3, "%02x", (*keep)[k]), std::snprintf(b + 2 * k, 3, "%02x", s.host[k]);
+            std::string all = how;
+            for (const Used &u : with) all += u.text + g_fourth[u.id];
+            LOG("[pixel] %g,%g in %ux%u format %#x: %s -> %s, %s\n", double(at.x), double(at.y), w, h, format, a, b, all.c_str());
+        });
+    }
+    barrier();
+}
+
 // ---- pipelines
 struct Key {  // no padding: compared as bytes
     VkShaderModule vertex, fragment;
@@ -1061,6 +1149,8 @@ void draw(const Draw &d) {
         if (!indices.buffer) return;
         if (indices.offset % (d.type == 2 ? 4 : 2)) { note("indices at an odd address"); return; }
     }
+    std::vector<std::shared_ptr<Seen>> seen;
+    if (g_looking) look(seen, {}, {});
     if (!enter_pass()) { note("a draw without a target"); return; }
     constexpr VkPrimitiveTopology topologies[10] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
                                                     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
@@ -1120,6 +1210,12 @@ void draw(const Draw &d) {
         vkCmdDraw(g_cb, count, d.instances, first, d.base_instance);
     }
     g_draws++;
+    if (!seen.empty()) {
+        char b[160];
+        const uint8_t *z = k.blend[0];
+        std::snprintf(b, sizeof b, "shader %s, blend %s %u %u %u %u %u %u, channels %x", f ? f->name.c_str() : "none", k.blended & 1 ? "on" : "off", z[1], z[2], z[3], z[4], z[5], z[6], k.mask & 15);
+        look(seen, b, used_textures());
+    }
 }
 
 void dispatch(uint32_t x, uint32_t y, uint32_t z) {
@@ -1624,6 +1720,14 @@ bool vulkan_picture(NvnTexture *t, std::vector<uint8_t> &rgb) {
     return g_on && !rgb.empty();
 }
 
+void vulkan_look_at(float x, float y) { g_looks.push_back({x, y}), g_looking = true; }  // (from the start to the first frame, too)
+void vulkan_look(bool on) {
+    if (g_looks.empty() || on == g_looking) return;
+    g_look_lines = 0;
+    if (on) LOG("[pixel] the frame after frame %llu\n", (unsigned long long)frames_shown() + 1);
+    g_looking = on;
+}
+
 void vulkan_report() {
     if (!g_device) return;
     std::unique_lock l(g_lock, std::defer_lock);
@@ -1633,6 +1737,12 @@ void vulkan_report() {
         (unsigned long long)g_passes, (unsigned long long)g_submits, g_pipelines.size(), g_compiled, g_from_disk, g_failed);
     LOG("[vulkan] %llu images (%llu MB), %llu read from memory (%llu MB); %zu pools in place; %.1f s in lists, %.1f s of them waiting for the card\n", (unsigned long long)g_images,
         (unsigned long long)g_image_bytes >> 20, (unsigned long long)g_uploads, (unsigned long long)g_upload_bytes >> 20, g_guest.size(), double(g_run_ns) / 1e9, double(g_wait_ns) / 1e9);
+    std::string s;
+    for (const auto &[f, n] : g_fourth_kinds) s += "; " + hex(f) + ": " + std::to_string(n[0]) + " only 0, " + std::to_string(n[1]) + " only 255, " + std::to_string(n[2]) + " others";
+    if (!s.empty()) LOG("[vulkan] fourth byte of textures by format%s\n", s.c_str());
+    s.clear();
+    for (const auto &[f, n] : g_orders) if (f.second != 0x2345 && s.size() < 500) s += "; " + hex(f.first) + ": " + hex(f.second) + " x" + std::to_string(n);
+    LOG("[vulkan] textures used with another order of channels than 2345%s\n", s.empty() ? ": none" : s.c_str());
     std::vector<std::pair<uint64_t, std::string>> all;
     for (const auto &[what, n] : g_notes) all.push_back({n, what});
     std::sort(all.rbegin(), all.rend());
