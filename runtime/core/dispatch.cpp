@@ -13,6 +13,10 @@
 
 #include "core.hpp"
 
+extern "C" {
+#include "ipc.h"
+}
+
 namespace nx {
 Loader g_loader;
 
@@ -21,9 +25,30 @@ struct Host { std::string name; HostFn fn; std::atomic<uint64_t> calls{0}; };
 std::deque<Host> g_host;  // addresses HLE_BASE + 16 * index
 std::mutex g_host_lock;
 std::atomic<uint64_t> g_svc[0x80];
-struct Call { uint32_t number, times; uint64_t x[4], pc, lr, thread; };
-Call g_last[64];  // the latest system calls (threads may overwrite each other's: a hint, not a record)
+struct Message { const char *to; uint32_t command, result; };  // to a service; result kNoAnswer: not answered
+constexpr uint32_t kNoAnswer = ~0u, kCalls = 128;
+struct Call { uint32_t number, times; uint64_t x[4], pc, lr, thread; Message message; };
+Call g_last[kCalls];  // the latest system calls (threads may overwrite each other's: a hint, not a record)
 std::atomic<uint64_t> g_last_count;
+
+// The position of the header with this name in a message (its start depends on what comes before), or 0.
+uint32_t header(const uint32_t *m, uint32_t magic) {
+    for (uint32_t i = 4; i < 56; i += 4)
+        if (m[i] == magic) return i;
+    return 0;
+}
+
+// Who a request is for, for the report.
+Message message_to(const Cpu *c) {
+    const auto *m = reinterpret_cast<const uint32_t *>(c->tpidrro);
+    const uint32_t type = m[0] & 0xFFFF, at = header(m, 0x49434653);  // "SFCI"
+    KObject *o = handle_get(uint32_t(c->x[0]));
+    if ((type != 4 && type != 6) || !at || !o || o->type != KOBJ_SESSION) return {};
+    const auto *s = reinterpret_cast<const KSession *>(o);
+    const Service *to = s->svc;
+    if (s->domain) to = at >= 8 && m[at - 3] < 256 ? s->domain->objs[m[at - 3]] : nullptr;
+    return {to ? to->name : "?", m[at + 2], kNoAnswer};
+}
 
 GuestFn find(uint64_t a) {
     for (uint64_t i = 0; i < rt_module_count; i++) {
@@ -122,8 +147,16 @@ std::string describe(uint64_t a) {
 
 void print_calls() {
     const uint64_t n = g_last_count;
-    for (uint64_t i = n > 64 ? n - 64 : 0; i < n; i++) {
-        const Call &k = g_last[i % 64];
+    for (uint64_t i = n > kCalls ? n - kCalls : 0; i < n; i++) {
+        const Call &k = g_last[i % kCalls];
+        if (const Message &m = k.message; m.to) {
+            char answer[32] = "ok";
+            if (m.result == kNoAnswer) std::strcpy(answer, "no answer");
+            else if (m.result) std::snprintf(answer, sizeof answer, "%04u-%04u", 2000 + (m.result & 0x1FF), m.result >> 9 & 0x1FFF);
+            LOG("[last] thread %llu message to %s: command %u -> %s%s\n", (unsigned long long)k.thread, m.to, m.command, answer,
+                k.times > 1 ? (" (the last of " + std::to_string(k.times) + ")").c_str() : "");
+            continue;
+        }
         LOG("[last] thread %llu system call 0x%02x(%llx, %llx, %llx, %llx) %s from %s\n", (unsigned long long)k.thread, k.number, (unsigned long long)k.x[0],
             (unsigned long long)k.x[1], (unsigned long long)k.x[2], (unsigned long long)k.x[3], (k.times > 1 ? "and " + std::to_string(k.times - 1) + " more" : "in " + describe(k.pc) + ",").c_str(), describe(k.lr).c_str());
     }
@@ -169,10 +202,15 @@ void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
     if (number < 0x80) g_svc[number].fetch_add(1, std::memory_order_relaxed);
     const KThread *t = kernel_current_thread();
     const uint64_t thread = t ? t->id : 0, count = g_last_count.load(std::memory_order_relaxed);
-    Call &before = g_last[(count - 1) % 64];
-    // The same again (another address, perhaps) only counts, or a loop would push out everything else. Not for messages.
-    if (count && number != 0x21 && before.number == number && before.lr == c->x[30] && before.thread == thread) before.times++;
-    else g_last[g_last_count.fetch_add(1, std::memory_order_relaxed) % 64] = {number, 1, {c->x[0], c->x[1], c->x[2], c->x[3]}, pc, c->x[30], thread};
+    Call &before = g_last[(count - 1) % kCalls];
+    Call *mine = &before;
+    const Message message = number == 0x21 ? message_to(c) : Message{};
+    // The same again (another address, perhaps) only counts, or a loop would push out everything else.
+    if (count && before.number == number && before.thread == thread && before.message.to == message.to && before.message.command == message.command &&
+        (message.to || (number != 0x21 && before.lr == c->x[30])))
+        before.times++;
+    else *(mine = &g_last[g_last_count.fetch_add(1, std::memory_order_relaxed) % kCalls]) =
+             {number, 1, {c->x[0], c->x[1], c->x[2], c->x[3]}, pc, c->x[30], thread, message};
     rt_unwind_point();
     if (memory_svc(c, number) || system_svc(c, number)) return;
     if (number == 0x07) {
@@ -188,6 +226,14 @@ void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
         }
         FATAL("the program gave up (svcBreak, reason %llx%s) in %s, called from %s\n", (unsigned long long)c->x[0], code, describe(pc).c_str(),
               describe(c->x[30]).c_str());
+    }
+    if (message.to) {
+        const auto *m = reinterpret_cast<const uint32_t *>(c->tpidrro);
+        mine->message.result = kNoAnswer;
+        las_svc(c, number, pc);
+        const uint32_t at = header(m, 0x4F434653);  // "SFCO"
+        if (!c->x[0] && at) mine->message.result = m[at + 2];
+        return;
     }
     [[clang::musttail]] return las_svc(c, number, pc);
 }

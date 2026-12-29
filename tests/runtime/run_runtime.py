@@ -94,7 +94,7 @@ def main():
                 return
         print(f'ok: {what}' + (f', {times} times' if times > 1 else ''))
         return r
-    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', times=20)
+    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'command 8 failed for a path that cannot be used: 2002-6002\n', times=20)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
         order = re.findall(r'\[start\] (nn::init::Start calls its function \d|initialising \w+|__nnmusl_init_dso)', r.stderr)
@@ -113,7 +113,9 @@ def main():
     run('a function the runtime lacks', ['--test=1'], 3, r'\[end\] the game needs nvnBootstrapLoader', r'called from main\+0x\w+ \(nnMain')
     run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
-    run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999')
+    run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999', r'message to fsp-srv: command 9999 -> no answer\n',
+        r'message to fsp-srv: command 62 -> ok\n', r'message to fsp-srv: command 34 -> 2002-1002\n',
+        r'message to nifm:u: command 5 -> ok\n', r'message to IGeneralService: command 15 -> 2110-1111\n')
     run('a program that gives up', ['--test=5'], 3, r'\[end\] the program gave up \(svcBreak, reason 0, error 2001-0103 \(0xce01\)\) in sdk\+0x\w+ \(svc_break\+0x\w+\), called from main\+0x\w+ \(nnMain', r'\[last\] thread \d+ system call 0x26\(0, ')
     r = subprocess.run([program, files[1], files[0], files[2]], capture_output=True, text=True)
     if r.returncode != 2 or 'cannot start: main: build' not in r.stderr:

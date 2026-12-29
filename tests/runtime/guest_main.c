@@ -341,6 +341,7 @@ static void saves(void) {
     CHECK(!call(file, 1, (u64[]){0, 0, 8}, 24, (Buffers){.a = &number, .na = 8}));
     CHECK(!call(mount, 8, (u32[]){3}, 4, PATH("/number")));  // without the right to make it longer
     CHECK(call(out_handle, 1, (u64[]){0, 4, 8}, 24, (Buffers){.a = &number, .na = 8}) == (2 | 6201 << 9));
+    CHECK(!call(mount, 16, 0, 0, NONE) && (u32)out_data[0] == 0x01010101 && !(out_data[0] >> 32) && out_data[5] == (255 | 255ull << 32) && out_data[6] == (0x300 | 0x300ull << 32));
     static u64 entries[0x310 / 8 * 3];
     CHECK(!call(mount, 9, (u32[]){3}, 4, PATH("/")));
     CHECK(!call(out_handle, 0, 0, 0, (Buffers){.b = entries, .nb = sizeof entries}) && out_data[0] == 2);
@@ -453,6 +454,16 @@ EXPORT void nnMain(u64 test) {
         for (int i = 0; i < 8; i++) ((char *)&m[8])[i] = "fsp-srv"[i];
         CHECK(!svc_request(session, 0, 0, 0, 0, 0, 0));
         const u32 files = m[3];
+        CHECK(call(files, 62, 0, 0, NONE) == 0 && call(files, 34, (u32[]){9}, 4, NONE) == (2 | 1002 << 9));  // in the report: one of each
+        const u32 network = get_service("nifm:u");
+        for (int i = 0; i < 64; i++) m[i] = 0;
+        m[0] = 5, m[1] = 12, m[4] = 0x49434653;  // from here on this session carries several objects, as the SDK does it
+        CHECK(!svc_request(network, 0, 0, 0, 0, 0, 0) && m[8] == 1);
+        for (int k = 0; k < 2; k++) {
+            for (int i = 0; i < 64; i++) m[i] = 0;
+            m[0] = 4, m[1] = 16, m[4] = 1 | 24 << 16, m[5] = 1 + k, m[8] = 0x49434653, m[10] = k ? 15 : 5;
+            CHECK(!svc_request(network, 0, 0, 0, 0, 0, 0));
+        }
         for (int i = 0; i < 64; i++) m[i] = 0;
         m[0] = 4, m[1] = 12, m[4] = 0x49434653, m[6] = 9999;
         svc_request(files, 0, 0, 0, 0, 0, 0);

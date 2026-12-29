@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -244,6 +245,15 @@ void filesystem_command(Service *s, IpcReq *req, IpcResp *resp) {
         else LOG("[save] committed\n");
         return;
     }
+    if (req->cmd == 16) {  // GetFileSystemAttribute: what names and paths may be. No path comes with it.
+        // libnx's fs.h: a byte for each of the 13 limits (is it given?), from 0x28 on the limits as numbers; the ones in UTF-16 are not given.
+        static_assert(NAME_MAX == 255);
+        const int32_t limits[4] = {NAME_MAX, NAME_MAX, 0x300, 0x300};  // name of a directory, of a file; path of a directory, of a file
+        for (uint32_t i = 0; i < 4; i++) out(resp, i, uint8_t(1)), out(resp, 0x28 + 4 * i, limits[i]);
+        resp_size(resp, 0xC0);
+        return;
+    }
+    if (req->cmd > 14) missing(s, req);
     if (!host_path(*f, req, 0, p)) { resp->result = kInvalidPath; return; }
     if (f->read_only && (req->cmd < 7 || req->cmd == 13)) { resp->result = kWriteNotPermitted; return; }
     struct stat st;
@@ -323,7 +333,9 @@ void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     filesystem_command(s, req, resp);
     std::string p;
     const auto *f = static_cast<FileSystem *>(s->state);
-    if (resp->result && host_path(*f, req, 0, p)) LOG("[save] command %u failed for %s: 2002-%04u\n", req->cmd, p.c_str() + f->root.size(), resp->result >> 9);
+    if (!resp->result) return;
+    const bool usable = host_path(*f, req, 0, p);
+    LOG("[save] command %u failed for %s: 2002-%04u\n", req->cmd, usable ? p.c_str() + f->root.size() : "a path that cannot be used", resp->result >> 9);
 }
 
 SaveKey key_of(const uint8_t *attribute) {  // nn::fs::SaveDataAttribute
