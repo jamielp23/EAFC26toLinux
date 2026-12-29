@@ -29,6 +29,9 @@ struct ProcessInfo {
 };
 extern ProcessInfo g_process;
 
+// ---- system.cpp: system calls newer than LASRecomp's game, and the service manager's own message format
+bool system_svc(Cpu *c, uint32_t number);  // false: not one of these
+
 // ---- dispatch.cpp
 // Address the guest can call to reach `fn`. Null: a call stops the program and names the function.
 uint64_t host_function(std::string_view name, HostFn fn);

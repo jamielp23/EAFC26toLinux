@@ -3,6 +3,7 @@
 
 #include <map>
 #include <mutex>
+#include <utility>
 
 #include "core.hpp"
 
@@ -10,10 +11,12 @@ namespace nx {
 ProcessInfo g_process;
 
 namespace {
+// Where MapPhysicalMemory puts things: as large as on the console with 39-bit addresses, so outside the window of rt.h. Only addresses.
+constexpr uint64_t kAlias = 0x1000000000, kAliasSize = 0x1000000000;
 constexpr uint64_t kPage = 0x1000, kApplicationMemory = 0xCD500000;  // (what an application gets on the console)
 enum Type : uint32_t { kFree = 0, kCode = 3, kCodeData = 4, kNormal = 5, kShared = 6, kStackMemory = 0xB, kThreadLocal = 0xC };
 enum Result : uint32_t { kOk = 0, kInvalidSize = 0xCA01, kInvalidAddress = 0xCC01, kOutOfMemory = 0xD001, kInvalidState = 0xD401,
-                         kInvalidPermission = 0xD801, kInvalidHandle = 0xE401 };
+                         kInvalidPermission = 0xD801, kInvalidRange = 0xDC01, kInvalidHandle = 0xE401 };
 
 struct Range { uint64_t end; uint32_t type, attribute, perm; };
 std::map<uint64_t, Range> g_ranges;  // by start; no overlap; what is missing is free
@@ -103,7 +106,7 @@ uint32_t unmap_memory(uint64_t to, uint64_t from, uint64_t n) {
 // Only the parts that are free get new pages, as in Horizon.
 uint32_t map_physical(uint64_t a, uint64_t n, bool add) {
     if (!n || !aligned(a, n)) return kInvalidAddress;
-    if (!inside(a, n, ALIAS_BASE, ALIAS_SIZE)) return kInvalidAddress;
+    if (!inside(a, n, kAlias, kAliasSize)) return kInvalidRange;
     if (!add) {
         unmap(a, n);
         return kOk;
@@ -152,8 +155,10 @@ void query(uint64_t a, uint64_t out) {
 }  // namespace
 
 void memory_init() {
-    void *p = mmap(host(HLE_BASE), GUEST_HI - HLE_BASE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-    if (p != host(HLE_BASE)) FATAL("the guest's address range is taken\n");
+    for (auto [at, size] : {std::pair{uint64_t(HLE_BASE), GUEST_HI - HLE_BASE}, {kAlias, kAliasSize}}) {
+        void *p = mmap(host(at), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p != host(at)) FATAL("the guest's address range at %llx is taken\n", (unsigned long long)at);
+    }
     protect(HLE_HEAP, HLE_HEAP_SIZE, 3);
     memory_add(TLS_BASE, TLS_SIZE, kThreadLocal, 3);
     protect(TLS_BASE, TLS_SIZE, 3);
@@ -204,6 +209,9 @@ bool memory_svc(Cpu *c, uint32_t number) {
     case 0x29: {  // GetInfo(_, what, handle, sub): the ones about memory and this title
         uint64_t v;
         switch (uint32_t(x[1])) {
+        case 2: v = kAlias; break;
+        case 3: v = kAliasSize; break;
+        case 28: v = 0; break;  // AliasRegionExtraSize: only for programs that ask for it when they are created
         case 6: case 21: v = kApplicationMemory; break;
         case 7: case 22: v = used(); break;
         case 16: v = g_process.system_resource; break;

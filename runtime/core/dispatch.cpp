@@ -21,6 +21,9 @@ struct Host { std::string name; HostFn fn; std::atomic<uint64_t> calls{0}; };
 std::deque<Host> g_host;  // addresses HLE_BASE + 16 * index
 std::mutex g_host_lock;
 std::atomic<uint64_t> g_svc[0x80];
+struct Call { uint32_t number; uint64_t x[4], pc, lr, thread; };
+Call g_last[64];  // the latest system calls (threads may overwrite each other's: a hint, not a record)
+std::atomic<uint64_t> g_last_count;
 
 GuestFn find(uint64_t a) {
     for (uint64_t i = 0; i < rt_module_count; i++) {
@@ -97,13 +100,19 @@ std::string describe(uint64_t a) {
     if (const char *n = hle_name_at(a)) return n;
     for (const Module *m : g_loader.modules()) {
         if (a - m->base >= m->size) continue;
+        // The function around it, named only if exactly that function is exported: the nearest name would mislead.
+        uint64_t at = a;
+        for (uint64_t i = 0; i < rt_module_count; i++) {
+            const RtModule &t = rt_modules[i];
+            const uint64_t *p = std::upper_bound(t.fn_addrs, t.fn_addrs + t.fn_count, a);
+            if (t.base == m->base && p != t.fn_addrs) at = p[-1];
+        }
         std::string_view name;
-        uint64_t at = 0;
         for (const auto &[n, v] : m->exports)
-            if (v <= a && v > at) at = v, name = n;
+            if (v == at) name = n;
         std::snprintf(b, sizeof b, "%s+0x%llx", m->name.c_str(), (unsigned long long)(a - m->base));
-        if (!at || a - at > 0x4000) return b;
-        std::string s = std::string(b) + " (" + demangled(name);
+        if (name.empty()) return b;
+        std::string s = std::string(b) + " (" + demangled(name).substr(0, 200);
         std::snprintf(b, sizeof b, "+0x%llx)", (unsigned long long)(a - at));
         return s + b;
     }
@@ -112,6 +121,12 @@ std::string describe(uint64_t a) {
 }
 
 void print_calls() {
+    const uint64_t n = g_last_count;
+    for (uint64_t i = n > 64 ? n - 64 : 0; i < n; i++) {
+        const Call &k = g_last[i % 64];
+        LOG("[last] thread %llu system call 0x%02x(%llx, %llx, %llx, %llx) in %s, from %s\n", (unsigned long long)k.thread, k.number, (unsigned long long)k.x[0],
+            (unsigned long long)k.x[1], (unsigned long long)k.x[2], (unsigned long long)k.x[3], describe(k.pc).c_str(), describe(k.lr).c_str());
+    }
     for (const Host &h : g_host)
         if (uint64_t n = h.calls) LOG("[calls] host %s: %llu\n", h.name.c_str(), (unsigned long long)n);
     for (unsigned i = 0; i < 0x80; i++)
@@ -152,15 +167,24 @@ void las_svc(Cpu *c, uint32_t number, uint64_t pc);  // LASRecomp's kernel.c
 
 void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
     if (number < 0x80) g_svc[number].fetch_add(1, std::memory_order_relaxed);
+    const KThread *t = kernel_current_thread();
+    g_last[g_last_count.fetch_add(1, std::memory_order_relaxed) % 64] = {number, {c->x[0], c->x[1], c->x[2], c->x[3]}, pc, c->x[30], t ? t->id : 0};
     rt_unwind_point();
-    if (memory_svc(c, number)) return;
+    if (memory_svc(c, number) || system_svc(c, number)) return;
     if (number == 0x07) {
         std::snprintf(g_reason, sizeof g_reason, "the program ended itself (ExitProcess)\n");
         stop(0);
     }
     if (number == 0x26 && !(c->x[0] >> 31 & 1))
-        FATAL("the program gave up (svcBreak, reason %llx, info %llx, size %llx) in %s, called from %s\n", (unsigned long long)c->x[0],
-              (unsigned long long)c->x[1], (unsigned long long)c->x[2], describe(pc).c_str(), describe(c->x[30]).c_str());
+    {
+        char code[64] = "";
+        if (c->x[1] && c->x[2] == 4) {  // the usual case: the result code of what went wrong
+            const uint32_t r = LD32(c->x[1]);
+            std::snprintf(code, sizeof code, ", error %04u-%04u (0x%x)", 2000 + (r & 0x1FF), r >> 9 & 0x1FFF, r);
+        }
+        FATAL("the program gave up (svcBreak, reason %llx%s) in %s, called from %s\n", (unsigned long long)c->x[0], code, describe(pc).c_str(),
+              describe(c->x[30]).c_str());
+    }
     [[clang::musttail]] return las_svc(c, number, pc);
 }
 void rt_udf(Cpu *, uint64_t pc) { FATAL("reached code that is not translated, in %s\n", describe(pc).c_str()); }

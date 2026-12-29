@@ -88,6 +88,7 @@ def main():
     run('a memory fault', [tls, '--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
     run('a program that hangs', [tls, '--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
     run('a service the runtime lacks', [tls, '--test=4'], 3, r'\[end\] the game opens its files \(fsp-srv command 200\)')
+    run('a program that gives up', [tls, '--test=5'], 3, r'\[end\] the program gave up \(svcBreak, reason 0, error 2001-0103 \(0xce01\)\) in sdk\+0x\w+ \(svc_break\+0x\w+\), called from main\+0x\w+ \(nnMain', r'\[last\] thread \d+ system call 0x26\(0, ')
     r = subprocess.run([program, files[1], files[0], files[2]], capture_output=True, text=True)
     if r.returncode != 2 or 'cannot start: main: build' not in r.stderr:
         bad += 1

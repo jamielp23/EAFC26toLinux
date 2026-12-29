@@ -7,7 +7,7 @@ typedef unsigned char u8;
 DECL(svc_set_heap) DECL(svc_permission) DECL(svc_map) DECL(svc_unmap) DECL(svc_query) DECL(svc_create_thread) DECL(svc_start_thread)
 DECL(svc_exit_thread) DECL(svc_sleep) DECL(svc_signal) DECL(svc_wait) DECL(svc_lock) DECL(svc_unlock) DECL(svc_wait_key) DECL(svc_signal_key)
 DECL(svc_connect) DECL(svc_request) DECL(svc_break) DECL(svc_print) DECL(svc_info) DECL(svc_map_physical) DECL(svc_unmap_physical)
-DECL(svc_event) DECL(svc_exit)
+DECL(svc_event) DECL(svc_exit) DECL(svc_request_async) DECL(svc_preemption)
 extern u64 thread_region(void);
 extern void set_tpidr(u64);
 extern void __nnmusl_init_dso(u64, u64);
@@ -75,6 +75,14 @@ static void memory(void) {
     CHECK(a[8 * PAGES / 8] == 99 && query(to).type == 0);
     const Info code = query((u64)&nnMain_mark);
     CHECK(code.type == 4 && query((u64)print).type == 3 && query((u64)print).perm == 5);
+    const u64 far = alias + info(3) - PAGES;  // the last addresses of the region
+    CHECK(info(3) == 1ull << 36 && !svc_map_physical(far, PAGES, 0, 0, 0, 0, 0));
+    *(volatile u64 *)(far + PAGES - 8) = 1;
+    CHECK(!svc_unmap_physical(far, PAGES, 0, 0, 0, 0, 0) && svc_map_physical(far, 2 * PAGES, 0, 0, 0, 0, 0) == 0xDC01);
+    CHECK(info(23) == 1 && info(28) == 0);
+    CHECK(!svc_info(0, 26, 0xFFFF8001, 0x36, 0, 0, o) && o[0] == 1 && !svc_preemption(0, 0, 0, 0, 0, 0, 0));
+    CHECK(!svc_info(0, 25, 0xFFFF8000, -1ull, 0, 0, o) && o[0] > 0 && o[0] < 19200000ull * 60);
+    CHECK(svc_info(0, 99, 0xFFFF8001, 0, 0, 0, o) == 0xF001);
     CHECK(info(18) == 0x1234 && info(16) == 0x600000);
 }
 
@@ -159,6 +167,27 @@ static void service(void) {
     CHECK(m[4] == 0x4F434653 && !m[6] && ((char *)&m[8])[0] == 'e' && ((char *)&m[8])[1] == 'n');
 }
 
+// The same in the form newer SDKs use: the command in the message type, plain data, no header.
+static void tiny_service(void) {
+    u64 o[2];
+    u32 *m = (u32 *)thread_region();
+    CHECK(!svc_connect(0, (u64)"sm:", 0, 0, 0, 0, o));
+    const u32 manager = (u32)o[0];
+    m[0] = 16, m[1] = 1u << 31, m[2] = 1, m[3] = m[4] = 0;  // RegisterClient, with room for the process number
+    CHECK(!svc_request(manager, 0, 0, 0, 0, 0, 0) && (m[1] & 0x3FF) == 1 && !(m[1] >> 31) && !m[2]);
+    m[0] = 17, m[1] = 2, m[2] = 's' | 'e' << 8 | 't' << 16, m[3] = 0;
+    CHECK(!svc_request(manager, 0, 0, 0, 0, 0, 0));
+    const u32 set = m[3];
+    CHECK((m[1] & 0x3FF) == 1 && m[1] >> 31 && m[2] == 1 << 5 && set && !m[4]);
+    static u32 own[64] __attribute__((aligned(0x1000)));  // and a request that is answered later, in a buffer of our own
+    own[0] = 4, own[1] = 12, own[4] = 0x49434653;
+    CHECK(!svc_request_async(0, (u64)own, sizeof own, set, 0, 0, o));
+    u32 done = (u32)o[0];
+    CHECK(!svc_wait(0, (u64)&done, 1, 1000000000, 0, 0, 0) && own[4] == 0x4F434653 && ((char *)&own[8])[0] == 'e');
+    m[0] = 15, m[1] = 0;
+    CHECK(!svc_request(manager, 0, 0, 0, 0, 0, 0));
+}
+
 extern u64 nvnBootstrapLoader(u64);
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
@@ -167,6 +196,7 @@ EXPORT void nnMain(u64 test) {
     memory();
     threads();
     service();
+    tiny_service();
     print("guest checks: ", checks);
     print("guest failures: ", failures);
     if (test == 1) nvnBootstrapLoader(1);
@@ -175,6 +205,10 @@ EXPORT void nnMain(u64 test) {
         CHECK(!svc_event(0, 0, 0, 0, 0, 0, o));
         u32 r = (u32)o[1];
         svc_wait(0, (u64)&r, 1, -1ull, 0, 0, 0);
+    }
+    if (test == 5) {
+        u32 result = 0xCE01;
+        svc_break(0, (u64)&result, 4, 0, 0, 0, 0);
     }
     if (test == 4) {
         u32 *m = (u32 *)thread_region();

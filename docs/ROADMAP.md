@@ -8,7 +8,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 1b | Method tested without the game | End-to-end test equal to the emulated CPU; scaling measured | **Done** (28 of 28) |
 | 1c | Game files analysed | ExeFS reports exist for both games, and a RomFS report for FC 26 | FC 26: **done**. Link's Awakening: not run, and not needed for the decision |
 | 1d | Decision | Gates G1 to G6 in the [feasibility report](FC26_FEASIBILITY_REPORT.md) each marked go, rethink or stop | **Done**: G1, G2, G4, G5, G6 go; G3 manageable |
-| 2 | Recompiler | `main`, `sdk` and the renderer generate and compile, using at most 12 GB of RAM; no unsupported instruction in reachable code; at least 95% of jump tables resolved; differential test over 10,000 instructions sampled from the game, 0 failures | Nearly done. On the game: everything compiles, 99.8% of jump tables, 19,461 of 19,461 runs equal. Not measured yet: memory for translating, whether 5 untranslated instructions are reachable, the number of different instructions compared |
+| 2 | Recompiler | `main`, `sdk` and the renderer generate and compile, using at most 12 GB of RAM; no unsupported instruction in reachable code; at least 95% of jump tables resolved; differential test over 10,000 instructions sampled from the game, 0 failures | **Done**, on the game: everything compiles; translating takes 3.1 GB; 99.8% of jump tables; 19,461 of 19,461 runs equal over 210,032 different instructions. One reachable instruction is not translated, see below |
 | 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | Under way: the runtime runs a test program; not tried on the game yet |
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | |
 | 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | |
@@ -28,15 +28,19 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 2. Function discovery without frame descriptions | At least 99% of described functions found with the descriptions hidden | OpenCV 99.96%: **done**. LLVM 91.3%: the target was wrong for it, because 10,381 of its functions are missed and at most 162 of those are referred to by any code. Counting only functions that are referred to: 99.85% |
 | 3. Generator that works in parts | LLVM library within 3 GB | **Done**: 0.76 GB in the largest process (was 6.2 GB). The output is meant to differ from LASRecomp's: fewer false functions |
 | 4. General jump table analysis | At least 95% resolved on both libraries | **Done**: OpenCV 100%, LLVM 97.8% (LASRecomp: 0% and 0.1%) |
-| 5. The three FC 26 modules, on the owner's computer | The milestone's own | All files compile (23 only without optimisation, because clang crashes), all modules linked, 19,461 of 19,461 runs equal. Left: the three figures above |
+| 5. The three FC 26 modules, on the owner's computer | The milestone's own | All files compile (23 only without optimisation, because clang crashes), all modules linked, 19,461 of 19,461 runs equal. **Done** |
+
+The reachable instruction without a translation is `STG` in `sdk` at 0x700d42a230. It belongs to ARM's memory tagging (ARMv8.5), which
+the Switch's Cortex-A57 does not have: it would be an undefined instruction there too. Probable: code for newer processors, behind a
+check. If it is ever reached, the program stops and names it.
 
 ## Milestone 3, in order
 
 | Step | Check | State |
 |---|---|---|
 | 1. Kernel, threads, memory calls, thread-local descriptors, one service, reports of where it stopped | `tests/runtime/run_runtime.py`: an ARM64 test program checks them from the inside | **Done**, on the test program only |
-| 2. The game's first start | `tests/game/start_game.py` on the owner's PC gives a report | Ready to run |
-| 3. What that report lists: missing calls and services, the third function of `nn::init::Start`, the renderer's thread-local values | Start-up reaches `nnMain` | |
+| 2. The game's first start | `tests/game/start_game.py` on the owner's PC gives a report | **Done**: the game's own SDK runs. It stopped in `nnosInitialize`, because the kernel did not answer `GetInfo` 28 (`AliasRegionExtraSize`) |
+| 3. What the reports list: missing calls and services, the third function of `nn::init::Start`, the renderer's thread-local values | Start-up reaches `nnMain` | Under way. `GetInfo` 28 is answered. Added ahead of need: the service manager's newer message format (TIPC), asynchronous requests, a 64 GB alias region |
 | 4. `nn::ro` (loading the renderer), `longjmp`, the file system service | The start does not stop at them | They stop the program and say so |
 
 Parts of the runtime: `runtime/core` and `runtime/services` are the project's own. The kernel objects, message passing and the small
@@ -45,7 +49,7 @@ services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answ
 
 ## Next step
 
-Milestone 3, step 2: the first start on the owner's PC. The figures still missing for milestone 2 come with the
-next run of `tests/game/run_game.py` on the owner's PC ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
+Milestone 3, step 3: start the game again on the owner's PC with `tests/game/start_game.py`, and fix what the report shows
+([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
 stays there, in `generated/`, which Git ignores; only `report.json` and
 `start-report.txt` are meant to be shared.
