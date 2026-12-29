@@ -259,7 +259,21 @@ LinkReport Loader::link(const HostSymbol &host) {
                     img.put(r.offset, a ? a + r.addend : 0);
                     break;
                 }
-                case kTlsDesc: report.tls_descriptors.push_back({m.name, m.base + r.offset, r.symbol, r.addend}); break;
+                case kTlsDesc: {
+                    img.check(r.offset, 16);
+                    uint64_t at = r.addend;
+                    if (r.symbol) {
+                        if (r.symbol >= m.symbols) fail(m.name, "a relocation names no symbol");
+                        const Sym s = img.get<Sym>(m.symtab + r.symbol * sizeof(Sym));
+                        if (!s.section) {  // another module's: nothing provides those yet
+                            report.unresolved.push_back(m.name + ": " + std::string(img.text(m.strtab + s.name)));
+                            break;
+                        }
+                        at += s.value;
+                    }
+                    report.tls_descriptors.push_back({m.name, m.base + r.offset, at});
+                    break;
+                }
                 default: fail(m.name, "relocation type " + std::to_string(r.type) + " is not supported");
                 }
             }

@@ -36,6 +36,8 @@ No game file belongs in this repository: not the NSPs, nothing extracted from th
 | `recompiler/generate.py` | Translates any number of modules to C, using LASRecomp's instruction lifter |
 | `recompiler/jump_tables.py` | Finds the targets of computed jumps |
 | `runtime/loader/` | Loads and links the modules at run time (C++20) |
+| `runtime/core/` | Memory, calls, thread-local variables and start-up; uses LASRecomp's kernel, unchanged |
+| `runtime/services/` | System services that LASRecomp's versions do not fit |
 
 ## Checking the recompiled game
 
@@ -46,8 +48,8 @@ python3 tests/game/run_game.py source_games/fc26
 ```
 
 This translates and compiles the modules, loads them, and compares thousands of single functions with the original on an emulated
-processor. It does not start the game. Needs clang, lld and the Python packages below. The output, in `generated/`, is made from the
-game's code and must not be shared, except `report.json`. [How to do it on SteamOS](docs/RUNNING_THE_GAME_CHECK.md).
+processor. `tests/game/start_game.py` then tries to start the game and reports how far it gets. Needs clang, lld and the Python packages below. The output, in `generated/`, is made from the
+game's code and must not be shared, except `report.json` and `start-report.txt`. [How to do it on SteamOS](docs/RUNNING_THE_GAME_CHECK.md).
 
 ## Tests
 

@@ -38,8 +38,8 @@ private:
 
 struct LinkReport {
     std::vector<std::string> unresolved;          // imports nothing provides, "module: symbol"; their slots hold 0
-    struct TlsDescriptor { std::string module; uint64_t slot, symbol; int64_t addend; };
-    std::vector<TlsDescriptor> tls_descriptors;   // left for the thread runtime: not filled in here
+    struct TlsDescriptor { std::string module; uint64_t slot, offset; };  // offset: within the module's thread-local block
+    std::vector<TlsDescriptor> tls_descriptors;   // filled in by core/tls.cpp
 };
 
 class Loader {

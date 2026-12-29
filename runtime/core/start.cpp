@@ -1,0 +1,138 @@
+// Starts the translated game: loads its modules, builds the process, and runs the SDK's entry point (nn::init::Start), as the
+// console's rtld does. Says on stderr what happens; the program ends at the first thing the runtime does not have.
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+
+#include "core.hpp"
+
+namespace nx {
+namespace {
+std::vector<uint8_t> contents(const char *path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw LoadError(std::string(path) + ": cannot be read");
+    return {(std::istreambuf_iterator<char>(f)), {}};
+}
+
+// A module's DT_INIT announces it to the SDK's C library and then runs its constructors.
+void initialise(Cpu *c, const char *name) {
+    for (const Module *m : g_loader.modules()) {
+        if (m->name != name) continue;
+        LOG("[start] initialising %s: %s, %zu constructors\n", name, m->init ? "DT_INIT" : "no DT_INIT", m->init_array.size());
+        if (m->init) return guest_call(c, m->init);
+        for (uint64_t fn : m->init_array)
+            if (fn && fn != ~0ull) guest_call(c, fn);
+    }
+}
+
+// What rtld hands to nn::init::Start. The roles of the first two are LASRecomp's finding for an older SDK, which had no third.
+void callback(Cpu *c, int number) {
+    LOG("[start] nn::init::Start calls its function %d, from %s\n", number, describe(c->x[30]).c_str());
+    if (number == 1) initialise(c, "sdk");
+    if (number == 2) initialise(c, "main");
+    LOG("[start] function %d done\n", number);
+}
+
+// Lets the SDK's function run and writes down what it was given: the arguments describe a module's thread-local variables.
+void watch_init_dso(Cpu *c) {
+    static const uint64_t real = g_loader.find("__nnmusl_init_dso");
+    std::string s;
+    for (int i = 0; i < 8; i++) s += " " + describe(c->x[i]);
+    LOG("[start] __nnmusl_init_dso from %s:%s\n", describe(c->x[30]).c_str(), s.c_str());
+    s.clear();
+    for (int i = 0; i < 6; i++) s += " " + describe(LD64(c->sp + i * 8));
+    LOG("[start]   on the stack:%s\n", s.c_str());
+    if (!real) FATAL("no module has __nnmusl_init_dso\n");
+    c->pc = real;
+    rt_dispatch(c);
+}
+
+uint64_t host_symbol(std::string_view s) {
+    if (s == "__nnmusl_init_dso") return host_function(s, watch_init_dso);
+    // The original would do the wrong thing without a word: better to stop there.
+    for (std::string_view n : {"longjmp", "_longjmp", "siglongjmp", "nvnBootstrapLoader"})
+        if (s == n) return host_function(s, nullptr);
+    if (s.starts_with("_ZN2nn2ro10LoadModuleE")) return host_function(s, nullptr);
+    return 0;
+}
+
+int run(int argc, char **argv) {
+    int seconds = 60;
+    uint64_t test = 0;  // what the test program is to do at its end: the second argument of nn::init::Start, unused by the console
+    std::vector<const char *> files;
+    std::vector<std::string> tls;
+    for (int i = 1; i < argc; i++) {
+        const std::string_view a = argv[i];
+        auto number = [&](std::string_view key, auto &to) {
+            if (!a.starts_with(key)) return false;
+            to = std::strtoull(argv[i] + key.size(), nullptr, 0);
+            return true;
+        };
+        if (number("--title=", g_process.title_id) || number("--resource=", g_process.system_resource) || number("--stack=", g_process.stack) ||
+            number("--priority=", g_process.priority) || number("--seconds=", seconds) || number("--test=", test))
+            continue;
+        if (a.starts_with("--tls=")) {  // module:initial values:their size:whole size:alignment (hexadecimal, from the module's start)
+            tls.emplace_back(a.substr(6));
+            continue;
+        }
+        files.push_back(argv[i]);
+    }
+    if (files.size() != rt_module_count) throw LoadError("want one file for each module: " + std::to_string(rt_module_count));
+    for (uint64_t i = 0; i < rt_module_count; i++) {
+        const RtModule &t = rt_modules[i];
+        const Module &m = g_loader.load(t.name, contents(files[i]), t.base, t.build_id);
+        if (m.size != t.size) throw LoadError(m.name + ": size differs from the generator's");
+    }
+    const LinkReport report = g_loader.link(host_symbol);
+    for (const std::string &u : report.unresolved) LOG("[start] nothing provides %s\n", u.c_str());
+    memory_init();
+    tls_link(report);
+    for (const std::string &s : tls) {
+        const size_t colon = s.find(':');
+        TlsImage t;
+        unsigned long long init, stored, size, align;
+        if (colon == s.npos || std::sscanf(s.c_str() + colon, ":%llx:%llx:%llx:%llx", &init, &stored, &size, &align) != 4 || stored > size || !align || align & (align - 1))
+            throw LoadError("bad --tls=" + s);
+        for (const Module *m : g_loader.modules()) {
+            if (m->name != s.substr(0, colon)) continue;
+            if (init > m->size || stored > m->size - init) throw LoadError("bad --tls=" + s);
+            t = {m->base + init, stored, size, align};
+        }
+        tls_image(s.substr(0, colon), t);
+    }
+    LOG("[start] %zu modules loaded and linked, %zu imports without a provider, %zu thread-local descriptors\n", g_loader.modules().size(),
+        report.unresolved.size(), report.tls_descriptors.size());
+    uint64_t entry = g_loader.find("_ZN2nn4init5StartEmmPFvvES2_S2_");
+    if (!entry) entry = g_loader.find("_ZN2nn4init5StartEmmPFvvES2_");
+    if (!entry) throw LoadError("no module has nn::init::Start");
+    const uint64_t stack = (g_process.stack + 0xFFFF) & ~0xFFFFull;
+    memory_add(STACK_BASE + STACK_SIZE - stack, stack, 0xB, 3);  // (where kernel.c puts it)
+    KThread *t = kernel_create_main_thread(entry, g_process.stack, g_process.priority);
+    t->cpu.x[4] = host_function("<start function 3>", [](Cpu *c) { callback(c, 3); });
+    kernel_run_main(t, t->handle, test, host_function("<start function 1>", [](Cpu *c) { callback(c, 1); }),
+                    host_function("<start function 2>", [](Cpu *c) { callback(c, 2); }));
+    for (uint64_t end = plat_now_ns() + uint64_t(seconds) * 1000000000; plat_now_ns() < end;) {
+        usleep(20000);
+        pthread_mutex_lock(&g_klock);
+        const bool over = t->finished;
+        pthread_mutex_unlock(&g_klock);
+        if (over) {
+            rt_fatal_msg("the main thread returned\n");
+            stop(0);
+        }
+    }
+    rt_fatal_msg("still running after %d seconds\n", seconds);
+    stop(4);
+}
+}  // namespace
+}  // namespace nx
+
+int main(int argc, char **argv) try {
+    return nx::run(argc, argv);
+} catch (const nx::LoadError &e) {
+    std::fprintf(stderr, "[end] cannot start: %s\n", e.what());
+    return 2;
+}

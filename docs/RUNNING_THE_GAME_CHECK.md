@@ -55,7 +55,19 @@ says why.
 ## 4. Result
 
 `fc26/project/generated/game/report.json`. It holds counts, times, addresses and register values. **Do not share anything else from
-that folder**: it is made from the game's code.
+that folder** (except `start-report.txt`, see below): it is made from the game's code.
+
+## 5. First start of the game
+
+After the check above has compiled everything:
+
+```bash
+.venv/bin/python tests/game/start_game.py ../game
+```
+
+This starts the translated game for at most a minute. No window opens: it is expected to stop early, and the result says where.
+The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions and services, addresses, counts, and what the
+game itself prints.
 
 ## Later
 

@@ -1,0 +1,216 @@
+// Calls by guest address, system calls, and the end of the program with a report of where it stood.
+#include <cxxabi.h>
+#include <execinfo.h>
+#include <signal.h>
+#include <sys/ucontext.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <deque>
+#include <mutex>
+
+#include "core.hpp"
+
+namespace nx {
+Loader g_loader;
+
+namespace {
+struct Host { std::string name; HostFn fn; std::atomic<uint64_t> calls{0}; };
+std::deque<Host> g_host;  // addresses HLE_BASE + 16 * index
+std::mutex g_host_lock;
+std::atomic<uint64_t> g_svc[0x80];
+
+GuestFn find(uint64_t a) {
+    for (uint64_t i = 0; i < rt_module_count; i++) {
+        const RtModule &m = rt_modules[i];
+        if (a - m.base >= m.size) continue;
+        const uint64_t *e = m.fn_addrs + m.fn_count, *p = std::lower_bound(m.fn_addrs, e, a);
+        return p != e && *p == a ? m.fn_ptrs[p - m.fn_addrs] : nullptr;
+    }
+    return nullptr;
+}
+
+constexpr unsigned kCache = 4096;
+thread_local struct { uint64_t addr; GuestFn fn; } t_cache[kCache];
+unsigned slot(uint64_t pc) { return unsigned((pc >> 4) ^ (pc >> 14)) & (kCache - 1); }
+
+[[gnu::noinline]] void miss(Cpu *c) {
+    const uint64_t pc = c->pc;
+    if (pc - HLE_BASE < HLE_SIZE && !(pc & 15) && (pc - HLE_BASE) / 16 < g_host.size()) {
+        Host &h = g_host[(pc - HLE_BASE) / 16];
+        h.calls.fetch_add(1, std::memory_order_relaxed);
+        if (!h.fn) FATAL("the game needs %s, which the runtime does not have yet (called from %s)\n", h.name.c_str(), describe(c->x[30]).c_str());
+        [[clang::musttail]] return h.fn(c);
+    }
+    GuestFn f = find(pc);
+    if (!f) FATAL("no function at %s (called from %s)\n", describe(pc).c_str(), describe(c->x[30]).c_str());
+    t_cache[slot(pc)] = {pc, f};
+    [[clang::musttail]] return f(c);
+}
+
+std::string demangled(std::string_view s) {
+    int status = 0;
+    char *p = abi::__cxa_demangle(std::string(s).c_str(), nullptr, nullptr, &status);
+    std::string out = p ? p : std::string(s);
+    free(p);
+    return out;
+}
+
+std::atomic<int> g_ending{0};
+char g_reason[1024];
+
+void on_fault(int sig, siginfo_t *info, void *context) {
+    const auto *u = static_cast<const ucontext_t *>(context);
+    // Translated functions keep the guest's registers in memory, so the host address is the best hint to the place.
+    rt_fatal_msg("%s at address %llx, host code %llx\n", sig == SIGSEGV || sig == SIGBUS ? "memory fault" : "crash",
+                 (unsigned long long)(uintptr_t)info->si_addr, (unsigned long long)u->uc_mcontext.gregs[REG_RIP]);
+    rt_fatal_trace();
+}
+
+// Host address -> translated function, for backtraces.
+std::string host_place(uint64_t pc) {
+    uint64_t best = 0, guest = 0, last = 0;
+    for (uint64_t i = 0; i < rt_module_count; i++)
+        for (uint64_t k = 0; k < rt_modules[i].fn_count; k++) {
+            const auto h = reinterpret_cast<uint64_t>(rt_modules[i].fn_ptrs[k]);
+            last = std::max(last, h);
+            if (h <= pc && h > best) best = h, guest = rt_modules[i].fn_addrs[k];
+        }
+    return best && best != last ? describe(guest) : "";  // (after the last one comes the runtime's own code)
+}
+}  // namespace
+
+uint64_t host_function(std::string_view name, HostFn fn) {
+    std::lock_guard lock(g_host_lock);
+    for (size_t i = 0; i < g_host.size(); i++)
+        if (g_host[i].name == name) return HLE_BASE + 16 * i;
+    if (g_host.size() * 16 >= HLE_SIZE) FATAL("too many host functions\n");
+    auto &h = g_host.emplace_back();
+    h.name = name, h.fn = fn;
+    return HLE_BASE + 16 * (g_host.size() - 1);
+}
+
+std::string describe(uint64_t a) {
+    char b[64];
+    if (const char *n = hle_name_at(a)) return n;
+    for (const Module *m : g_loader.modules()) {
+        if (a - m->base >= m->size) continue;
+        std::string_view name;
+        uint64_t at = 0;
+        for (const auto &[n, v] : m->exports)
+            if (v <= a && v > at) at = v, name = n;
+        std::snprintf(b, sizeof b, "%s+0x%llx", m->name.c_str(), (unsigned long long)(a - m->base));
+        if (!at || a - at > 0x4000) return b;
+        std::string s = std::string(b) + " (" + demangled(name);
+        std::snprintf(b, sizeof b, "+0x%llx)", (unsigned long long)(a - at));
+        return s + b;
+    }
+    std::snprintf(b, sizeof b, "0x%llx", (unsigned long long)a);
+    return b;
+}
+
+void print_calls() {
+    for (const Host &h : g_host)
+        if (uint64_t n = h.calls) LOG("[calls] host %s: %llu\n", h.name.c_str(), (unsigned long long)n);
+    for (unsigned i = 0; i < 0x80; i++)
+        if (uint64_t n = g_svc[i]) LOG("[calls] system call 0x%02x: %llu\n", i, (unsigned long long)n);
+}
+
+void stop(int status) {
+    alarm(20);  // (should the report itself get stuck, for example on a lock)
+    print_calls();
+    kernel_dump_threads("[threads]");
+    LOG("[end] %s", *g_reason ? g_reason : "stopped\n");
+    _exit(status);
+}
+}  // namespace nx
+
+using namespace nx;
+
+extern "C" {
+volatile int g_fnprof;
+void fnprof_hit(uint64_t, uint64_t, uint64_t) {}
+int rt_hook(Cpu *, uint64_t) { return 0; }
+
+// Always a tail call, so that chains of indirect jumps do not use up the host's stack.
+void rt_dispatch(Cpu *c) {
+    const auto &e = t_cache[slot(c->pc)];
+    if (__builtin_expect(e.addr == c->pc, 1)) [[clang::musttail]] return e.fn(c);
+    [[clang::musttail]] return miss(c);
+}
+
+void guest_call(Cpu *c, uint64_t addr) {
+    const uint64_t lr = c->x[30];
+    c->x[30] = 0, c->pc = addr;
+    rt_dispatch(c);
+    c->x[30] = lr;
+}
+
+void las_svc(Cpu *c, uint32_t number, uint64_t pc);  // LASRecomp's kernel.c
+
+void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
+    if (number < 0x80) g_svc[number].fetch_add(1, std::memory_order_relaxed);
+    rt_unwind_point();
+    if (memory_svc(c, number)) return;
+    if (number == 0x07) {
+        std::snprintf(g_reason, sizeof g_reason, "the program ended itself (ExitProcess)\n");
+        stop(0);
+    }
+    if (number == 0x26 && !(c->x[0] >> 31 & 1))
+        FATAL("the program gave up (svcBreak, reason %llx, info %llx, size %llx) in %s, called from %s\n", (unsigned long long)c->x[0],
+              (unsigned long long)c->x[1], (unsigned long long)c->x[2], describe(pc).c_str(), describe(c->x[30]).c_str());
+    [[clang::musttail]] return las_svc(c, number, pc);
+}
+void rt_udf(Cpu *, uint64_t pc) { FATAL("reached code that is not translated, in %s\n", describe(pc).c_str()); }
+void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
+    FATAL("the program stopped itself (brk %u) in %s, called from %s\n", imm, describe(pc).c_str(), describe(c->x[30]).c_str());
+}
+
+void rt_fatal_msg(const char *format, ...) {
+    if (g_ending.exchange(1)) for (;;) pause();  // the first one reports
+    va_list args;
+    va_start(args, format);
+    vsnprintf(g_reason, sizeof g_reason, format, args);
+    va_end(args);
+    LOG("[fatal] %s", g_reason);
+}
+void rt_fatal_trace(void) {
+    signal(SIGSEGV, SIG_DFL), signal(SIGBUS, SIG_DFL), signal(SIGALRM, SIG_DFL);
+    alarm(20);
+    if (Cpu *c = kernel_current_cpu()) {
+        LOG("[fatal] thread %llu, sp %llx, return address %s\n", (unsigned long long)kernel_current_thread()->id, (unsigned long long)c->sp, describe(c->x[30]).c_str());
+        for (int i = 0; i < 31; i += 4)
+            LOG("[fatal]   x%-2d %016llx %016llx %016llx %016llx\n", i, (unsigned long long)c->x[i], (unsigned long long)c->x[i + 1], (unsigned long long)c->x[i + 2],
+                (unsigned long long)(i + 3 < 31 ? c->x[i + 3] : 0));
+    }
+    plat_print_backtrace();
+    stop(3);
+}
+
+const char *hle_name_at(uint64_t pc) {
+    const uint64_t i = (pc - HLE_BASE) / 16;
+    return pc >= HLE_BASE && i < g_host.size() ? g_host[i].name.c_str() : nullptr;
+}
+uint64_t loader_find_symbol(const char *name) { return g_loader.find(name); }
+
+void plat_print_backtrace(void) {
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    std::string last;
+    for (int i = 0, shown = 0; i < n && shown < 30; i++) {
+        std::string s = host_place(reinterpret_cast<uint64_t>(frames[i]));
+        if (!s.empty() && s != last) LOG("[fatal]   in %s\n", s.c_str()), shown++, last = s;
+    }
+}
+
+void crash_handler_install(void) {
+    static thread_local uint8_t stack[0x10000];
+    const stack_t alt = {stack, 0, sizeof stack};
+    sigaltstack(&alt, nullptr);
+    struct sigaction a = {};
+    a.sa_sigaction = on_fault, a.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(s, &a, nullptr);
+}
+}

@@ -1,0 +1,29 @@
+// A stand-in for Nintendo's SDK, written for this test: an entry point of the same name, and the system calls the test uses.
+typedef unsigned long long u64;
+typedef unsigned u32;
+#define EXPORT __attribute__((visibility("default")))
+
+#define SVC(n) register u64 x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f; \
+    __asm__ volatile("svc " #n : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5) :: "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", \
+                     "x16", "x17", "x18", "memory", "cc"); if (out) out[0] = x1, out[1] = x2; return x0;
+#define CALL(name, n) EXPORT u64 name(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 *out) { SVC(n) }
+CALL(svc_set_heap, 0x01) CALL(svc_permission, 0x02) CALL(svc_map, 0x04) CALL(svc_unmap, 0x05) CALL(svc_query, 0x06)
+CALL(svc_create_thread, 0x08) CALL(svc_start_thread, 0x09) CALL(svc_exit_thread, 0x0A) CALL(svc_sleep, 0x0B)
+CALL(svc_signal, 0x11) CALL(svc_wait, 0x18) CALL(svc_lock, 0x1A) CALL(svc_unlock, 0x1B) CALL(svc_wait_key, 0x1C) CALL(svc_signal_key, 0x1D)
+CALL(svc_connect, 0x1F) CALL(svc_request, 0x21) CALL(svc_break, 0x26) CALL(svc_print, 0x27) CALL(svc_info, 0x29)
+CALL(svc_map_physical, 0x2C) CALL(svc_unmap_physical, 0x2D) CALL(svc_event, 0x45) CALL(svc_exit, 0x07)
+EXPORT u64 thread_region(void) { u64 v; __asm__("mrs %0, tpidrro_el0" : "=r"(v)); return v; }
+EXPORT void set_tpidr(u64 v) { __asm__("msr tpidr_el0, %0" :: "r"(v)); }
+
+EXPORT volatile int sdk_ready;
+__attribute__((constructor)) static void ctor(void) { sdk_ready += 7; }
+EXPORT void __nnmusl_init_dso(u64 a, u64 b) { sdk_ready += 100; }
+
+extern void nnMain(u64 test);
+EXPORT void nn_start(u64 thread, u64 args, void (*first)(void), void (*second)(void), void (*third)(void)) __asm__("_ZN2nn4init5StartEmmPFvvES2_S2_");
+void nn_start(u64 thread, u64 args, void (*first)(void), void (*second)(void), void (*third)(void)) {
+    first();
+    second();
+    nnMain(args);
+    svc_exit(0, 0, 0, 0, 0, 0, 0);
+}

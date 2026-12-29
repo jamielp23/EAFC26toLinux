@@ -9,7 +9,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 1c | Game files analysed | ExeFS reports exist for both games, and a RomFS report for FC 26 | FC 26: **done**. Link's Awakening: not run, and not needed for the decision |
 | 1d | Decision | Gates G1 to G6 in the [feasibility report](FC26_FEASIBILITY_REPORT.md) each marked go, rethink or stop | **Done**: G1, G2, G4, G5, G6 go; G3 manageable |
 | 2 | Recompiler | `main`, `sdk` and the renderer generate and compile, using at most 12 GB of RAM; no unsupported instruction in reachable code; at least 95% of jump tables resolved; differential test over 10,000 instructions sampled from the game, 0 failures | Nearly done. On the game: everything compiles, 99.8% of jump tables, 19,461 of 19,461 runs equal. Not measured yet: memory for translating, whether 5 untranslated instructions are reachable, the number of different instructions compared |
-| 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | |
+| 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | Under way: the runtime runs a test program; not tried on the game yet |
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | |
 | 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | |
 | 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | |
@@ -30,11 +30,22 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 4. General jump table analysis | At least 95% resolved on both libraries | **Done**: OpenCV 100%, LLVM 97.8% (LASRecomp: 0% and 0.1%) |
 | 5. The three FC 26 modules, on the owner's computer | The milestone's own | All files compile (23 only without optimisation, because clang crashes), all modules linked, 19,461 of 19,461 runs equal. Left: the three figures above |
 
-Left for later, and reported by the loader or generator rather than hidden: thread-local descriptors (2 in the renderer),
-`setjmp` / `longjmp`, `nn::ro`. These belong to milestone 3.
+## Milestone 3, in order
+
+| Step | Check | State |
+|---|---|---|
+| 1. Kernel, threads, memory calls, thread-local descriptors, one service, reports of where it stopped | `tests/runtime/run_runtime.py`: an ARM64 test program checks them from the inside | **Done**, on the test program only |
+| 2. The game's first start | `tests/game/start_game.py` on the owner's PC gives a report | Ready to run |
+| 3. What that report lists: missing calls and services, the third function of `nn::init::Start`, the renderer's thread-local values | Start-up reaches `nnMain` | |
+| 4. `nn::ro` (loading the renderer), `longjmp`, the file system service | The start does not stop at them | They stop the program and say so |
+
+Parts of the runtime: `runtime/core` and `runtime/services` are the project's own. The kernel objects, message passing and the small
+services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answer unknown commands and unknown services with
+"success" and a line in the log, as LASRecomp does; such lines in a start report are gaps, not working features.
 
 ## Next step
 
-Milestone 3: thread-local storage, then the start-up path of `sdk` and `main`. The figures still missing for milestone 2 come with the
+Milestone 3, step 2: the first start on the owner's PC. The figures still missing for milestone 2 come with the
 next run of `tests/game/run_game.py` on the owner's PC ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
-stays there, in `generated/`, which Git ignores; only `report.json` is meant to be shared.
+stays there, in `generated/`, which Git ignores; only `report.json` and
+`start-report.txt` are meant to be shared.

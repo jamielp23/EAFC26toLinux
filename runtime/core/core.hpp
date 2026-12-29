@@ -1,0 +1,46 @@
+// The runtime around the translated code. The kernel objects, threads, message passing and most small services are LASRecomp's
+// (MIT, reference/LASRecomp/runtime), compiled unchanged; this is what FC 26 needs differently: any number of large modules, a
+// memory manager that works on ranges, thread-local descriptors, and a start-up that says how far it got.
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "module_loader.hpp"
+#include "rt_modules.h"
+
+extern "C" {
+#include "hle.h"
+#include "kernel.h"
+const char *hle_name_at(uint64_t pc);
+}
+
+namespace nx {
+
+// ---- memory.cpp: the guest's address space above the modules. Ranges the guest has not mapped cannot be accessed.
+void memory_init();
+bool memory_svc(Cpu *c, uint32_t number);  // false: not a memory call
+void memory_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm);
+struct ProcessInfo {
+    uint64_t title_id = 0, system_resource = 0, stack = 0x100000;
+    int priority = 44;
+};
+extern ProcessInfo g_process;
+
+// ---- dispatch.cpp
+// Address the guest can call to reach `fn`. Null: a call stops the program and names the function.
+uint64_t host_function(std::string_view name, HostFn fn);
+std::string describe(uint64_t guest_address);  // "sdk!nn::...+0x10" as far as it is known
+void print_calls();  // host functions and system calls used so far
+[[noreturn]] void stop(int status);  // report and end the process, whatever the other threads do
+
+// ---- tls.cpp: thread-local variables of modules that the game loads itself
+void tls_link(const LinkReport &report);
+struct TlsImage { uint64_t init = 0, init_size = 0, size = 0, align = 1; };
+void tls_image(std::string_view module, TlsImage image);
+
+extern Loader g_loader;
+
+}  // namespace nx

@@ -4,7 +4,7 @@ The recompiler and the analysis tools take NSO files. This turns code we may fre
 programs, open-source libraries - into that container, so they can be exercised without any game file.
 
 Image offsets are the ELF's own virtual addresses. The three NSO segments are the ELF's executable, read-only
-and writable PT_LOADs; a word at image offset 4 points at a MOD0 header appended to the data segment, as the
+and writable PT_LOADs; a word at image offset 4 points at a MOD0 header at the end of the data segment, as the
 Switch loader expects. ELF inputs whose first load segment is not at address 0 are refused.
 
 Usage: elf2nso.py <in.so> <out.nso> [--compress]
@@ -63,9 +63,10 @@ def convert(elf, compress=False):
     data = merge([p for p in loads if p[1] & PF_W])
     if min(text[0], ro[0]) != 0:
         raise ValueError('image does not start at address 0')
-    data[1].extend(b'\0' * (-len(data[1]) % 8))
+    # (after the zero-initialised variables, which must not find the header in their place)
+    data[1].extend(bytes((data[2] - data[0] + 7 & ~7) - len(data[1])))
     mod0 = data[0] + len(data[1])
-    bss_end = max(data[2], mod0 + 28)
+    bss_end = mod0 + 28 + 0x1000  # (some memory that is not in the file, as in real modules)
     data[1].extend(b'MOD0' + struct.pack('<iiiiii', dynamic - mod0, 28, bss_end - mod0, eh_hdr[0] - mod0,
                                          eh_hdr[1] - mod0, 0))
     first = text if text[0] == 0 else ro
