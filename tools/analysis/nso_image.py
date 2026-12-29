@@ -1,4 +1,4 @@
-"""NSO0 reader for analysis: standard library only (the lz4 package is used when present, for speed).
+"""Readers for NSO0, NRO0 and AArch64 ELF modules: standard library only (the lz4 package is used when present, for speed).
 
 Differs from reference/LASRecomp/tools/nso.py, which was written for one game's two modules:
   - DT_RELR packed relocations are decoded (LASRecomp ignores them without a word);
@@ -90,12 +90,15 @@ class NsoImage:
             self.segments[name] = (mem_off, size)
             blobs.append((mem_off, blob))
         self.compressed = bool(flags & 7)
-        self.bss, = struct.unpack_from('<I', raw, 0x3C)
-        self.size = max(o + len(b) for o, b in blobs) + self.bss
+        self._place(blobs, struct.unpack_from('<I', raw, 0x3C)[0])
+        self._mod0()
+
+    def _place(self, blobs, bss):
+        self.bss = bss
+        self.size = max(o + len(b) for o, b in blobs) + bss
         self.image = bytearray(self.size)
         for off, blob in blobs:
             self.image[off:off + len(blob)] = blob
-        self._dynamic()
 
     @classmethod
     def load(cls, path):
@@ -108,15 +111,18 @@ class NsoImage:
     def cstr(self, off):
         return self.image[off:self.image.index(0, off)].decode('utf-8', 'replace')
 
-    def _dynamic(self):
-        self.dyn, self.needed, self.syms, self.relocs, self.relr = {}, [], [], [], []
+    def _mod0(self):
+        dynamic, mod0 = None, self.u32(4)
         self.eh_hdr = (0, 0)
-        mod0 = self.u32(4)
-        self.has_mod0 = self.image[mod0:mod0 + 4] == b'MOD0'
-        if not self.has_mod0:
+        if self.image[mod0:mod0 + 4] == b'MOD0':
+            dynamic, _, _, eh0, eh1, _ = (mod0 + v for v in struct.unpack_from('<6i', self.image, mod0 + 4))
+            self.eh_hdr = (eh0, eh1)
+        self._dynamic(dynamic)
+
+    def _dynamic(self, dynamic):
+        self.dyn, self.needed, self.syms, self.relocs, self.relr = {}, [], [], [], []
+        if dynamic is None:
             return
-        dynamic, _, _, eh0, eh1, _ = (mod0 + v for v in struct.unpack_from('<6i', self.image, mod0 + 4))
-        self.eh_hdr = (eh0, eh1)
         needed, off = [], dynamic
         while off + 16 <= self.size:
             tag, val = self.u64(off), self.u64(off + 8)
@@ -196,7 +202,7 @@ class NsoImage:
     def fde_ranges(self):
         """(start, end) of each function with a frame description, sorted."""
         img, hdr = self.image, self.eh_hdr[0]
-        if not self.has_mod0 or not 0 < hdr < len(img) - 12 or self.eh_hdr[1] <= hdr or img[hdr] != 1:
+        if not 0 < hdr < len(img) - 12 or self.eh_hdr[1] <= hdr or img[hdr] != 1:
             return []
         if bytes(img[hdr + 1:hdr + 4]) != b'\x1b\x03\x3b':  # what every current linker writes
             raise NsoError('unusual .eh_frame_hdr encoding ' + img[hdr + 1:hdr + 4].hex())
@@ -208,3 +214,78 @@ class NsoImage:
             # length, CIE pointer, pc begin, pc range: 4 bytes each (sdata4 | pcrel, the same assumption)
             out.append((start, start + self.u32(fde + 12)))
         return sorted(out)
+
+
+class NroImage(NsoImage):
+    """A module that nn::ro loads at run time: the same contents, never compressed, no segment hashes."""
+
+    def __init__(self, raw):
+        if raw[0x10:0x14] != b'NRO0' or len(raw) < 0x80:
+            raise NsoError('not an NRO0 file')
+        self.build_id, self.hash_ok, self.compressed = raw[0x40:0x60].hex(), {}, False
+        self.segments, blobs = {}, []
+        for i, name in enumerate(SEGMENTS):
+            off, size = struct.unpack_from('<II', raw, 0x20 + i * 8)
+            if off + size > len(raw):
+                raise NsoError(f'{name}: file is truncated')
+            self.segments[name] = (off, size)
+            blobs.append((off, raw[off:off + size]))
+        self._place(blobs, struct.unpack_from('<I', raw, 0x38)[0])
+        self._mod0()
+
+
+class ElfImage(NsoImage):
+    """An AArch64 ELF shared object. `static_syms` holds .symtab, which linked modules normally no longer have."""
+
+    def __init__(self, raw):
+        if raw[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', raw, 18)[0] != 183:
+            raise NsoError('not an AArch64 ELF file')
+        phoff, shoff = struct.unpack_from('<QQ', raw, 32)
+        phsize, phnum, shsize, shnum, shstr = struct.unpack_from('<5H', raw, 54)
+        self.build_id, self.hash_ok, self.compressed, self.eh_hdr = '', {}, False, (0, 0)
+        loads, dynamic = [], None
+        for i in range(phnum):
+            typ, flags, off, va, _pa, fsz, msz, _al = struct.unpack_from('<IIQQQQQQ', raw, phoff + i * phsize)
+            if typ == 1:
+                loads.append((va, flags, raw[off:off + fsz], msz))
+            elif typ == 2:
+                dynamic = va
+            elif typ == 0x6474E550:
+                self.eh_hdr = (va, va + msz)
+        if not loads:
+            raise NsoError('ELF file without loadable segments')
+        end = max(v + m for v, _f, _d, m in loads)
+        self._place([(v, d) for v, _f, d, _m in loads], end - max(v + len(d) for v, _f, d, _m in loads))
+        self.sections = {}
+        heads = [struct.unpack_from('<IIQQQQIIQQ', raw, shoff + i * shsize) for i in range(shnum)] if shoff else []
+        names = raw[heads[shstr][4]:heads[shstr][4] + heads[shstr][5]] if heads else b''
+        for h in heads[1:]:
+            self.sections[names[h[0]:names.index(0, h[0])].decode('utf-8', 'replace')] = h
+        code = [(h[3], h[3] + h[5]) for h in heads if h[2] & 4] or [(v, v + len(d)) for v, f, d, _m in loads if f & 1]
+        ro = [(h[3], h[3] + h[5]) for h in heads if h[2] & 7 == 2] or [(v, v + len(d)) for v, f, d, _m in loads if not f & 3]
+        rw = [(v, v + len(d)) for v, f, d, _m in loads if f & 2]
+        self.segments = {k: (min(r[0] for r in v), max(r[1] for r in v) - min(r[0] for r in v)) if v else (0, 0)
+                         for k, v in zip(SEGMENTS, (code, ro, rw))}
+        self.static_syms = []
+        if '.symtab' in self.sections:
+            h = self.sections['.symtab']
+            t = heads[h[6]]
+            strings = raw[t[4]:t[4] + t[5]]
+            for i in range(h[5] // 24):
+                name, info, _o, shndx, value, size = struct.unpack_from('<IBBHQQ', raw, h[4] + i * 24)
+                self.static_syms.append((strings[name:strings.index(0, name)].decode('utf-8', 'replace'), info, shndx, value, size))
+        note = self.sections.get('.note.gnu.build-id')
+        if note:
+            self.build_id = raw[note[4] + 16:note[4] + note[5]].hex()
+        self._dynamic(dynamic)
+
+
+def open_module(raw):
+    """The reader for this file, or None if it is no module."""
+    if raw[:4] == b'NSO0':
+        return NsoImage(raw)
+    if raw[0x10:0x14] == b'NRO0':
+        return NroImage(raw)
+    if raw[:4] == b'\x7fELF':
+        return ElfImage(raw)
+    return None

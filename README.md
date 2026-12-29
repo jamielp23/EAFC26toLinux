@@ -4,7 +4,7 @@ Can the Nintendo Switch version of EA SPORTS FC 26 be recompiled into a native x
 the main target?
 
 **Status: research. There is no playable program, and it is not yet known whether one is possible.** The method has been tested
-on other code; the game itself has not been analysed. Start with the
+on other code, and a first look at the game's executable found nothing that rules it out. Start with the
 [feasibility report](docs/FC26_FEASIBILITY_REPORT.md), then the [roadmap](docs/ROADMAP.md).
 
 | Document | Contents |
@@ -24,7 +24,7 @@ No game file belongs in this repository: not the NSPs, nothing extracted from th
 | Tool | Use |
 |---|---|
 | `tools/extraction/inventory.py` | Lists files, hashes and completeness |
-| `tools/analysis/exefs_report.py` | Profiles an extracted ExeFS and lists the gaps against LASRecomp |
+| `tools/analysis/exefs_report.py` | Profiles an extracted ExeFS, and modules in the RomFS, and lists the gaps against LASRecomp |
 | `tools/analysis/romfs_report.py` | Profiles asset types |
 
 ## Tests

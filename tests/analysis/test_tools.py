@@ -13,12 +13,13 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(ROOT, *p) for p in (('tools', 'analysis'), ('tools', 'extraction'), ('tests', 'support'))]
+import code_scan  # noqa: E402
 import exefs_report  # noqa: E402
 import inventory  # noqa: E402
 import npdm  # noqa: E402
 import romfs_report  # noqa: E402
 from elf2nso import convert  # noqa: E402
-from nso_image import NsoError, NsoImage, lz4_block  # noqa: E402
+from nso_image import ElfImage, NroImage, NsoError, NsoImage, lz4_block, open_module  # noqa: E402
 
 GUEST = r'''
 extern int _ZN2nn2ro10LoadModuleEv(void);
@@ -43,6 +44,49 @@ def guest(folder, *flags):
                     '-fasynchronous-unwind-tables', '-fuse-ld=lld', '-Wl,--eh-frame-hdr', *flags, src, '-o', so], check=True)
     with open(so, 'rb') as f:
         return convert(f.read())
+
+
+# A renderer module as the NVN C++ header makes them: one pointer per function, all stored at start-up, some called.
+RENDERER = r'''
+typedef void (*Fn)(void);
+#define V(n, l) Fn n __asm__("_ZN3nvn" #l "pfncpp_" #n "E")
+V(nvnQueueSubmitCommands, 29); V(nvnCommandBufferSetPatchSize, 35); V(nvnDeviceNeverCalled, 27);
+extern Fn nvnBootstrapLoader(const char *);
+__attribute__((noinline)) void load_all(void) {
+    nvnQueueSubmitCommands = nvnBootstrapLoader("nvnQueueSubmitCommands");
+    nvnCommandBufferSetPatchSize = nvnBootstrapLoader("nvnCommandBufferSetPatchSize");
+    nvnDeviceNeverCalled = nvnBootstrapLoader("nvnDeviceNeverCalled");
+}
+__attribute__((noinline)) static int hidden(int x) { __asm__ volatile("nop"); return x * 3; }
+int draw(int x) { nvnQueueSubmitCommands(); nvnCommandBufferSetPatchSize(); return hidden(x) + hidden(x + 1); }
+int pick(int i, int x) {
+    switch (i) { case 0: return x * 7; case 1: return x ^ 91; case 2: return x / 3; case 3: return hidden(x); case 4: return x << 5;
+                 case 5: return x % 11; case 6: return -x; case 7: return x & 77; case 8: return x | 1234;
+                 case 9: return x * 19; case 10: return x / 13; case 11: return x % 29; case 12: return x ^ 3; case 13: return ~x;
+                 case 14: return x - 5; case 15: return x * x; case 16: return hidden(x - 1); case 17: return x >> 3; default: return 0; }
+}
+'''
+
+
+def renderer(folder, *flags):
+    src, so = os.path.join(folder, 'r.c'), os.path.join(folder, 'r.so')
+    with open(src, 'w') as f:
+        f.write(RENDERER)
+    subprocess.run(['clang', '--target=aarch64-linux-gnu', '-mcpu=cortex-a57', '-O2', '-fPIC', '-shared', '-nostdlib', '-fuse-ld=lld',
+                    '-fno-asynchronous-unwind-tables', *flags, src, '-o', so], check=True)
+    with open(so, 'rb') as f:
+        return f.read()
+
+
+def nro(nso):
+    """The same module as an NRO: the flat image behind a 0x80-byte header."""
+    end = sum(nso.segments['data'])
+    b = bytearray(nso.image[:end])
+    b[0x10:0x18] = b'NRO0' + bytes(4)
+    struct.pack_into('<II6I', b, 0x18, end, 0, *(v for k in ('text', 'rodata', 'data') for v in nso.segments[k]))
+    struct.pack_into('<I', b, 0x38, nso.bss)
+    b[0x40:0x60] = bytes(range(32))
+    return bytes(b)
 
 
 def pfs0(files):
@@ -90,6 +134,54 @@ class Nso(unittest.TestCase):
         self.assertEqual(lz4_block(block, len(want)), want)
 
 
+class Modules(unittest.TestCase):
+    def test_same_module_in_three_formats(self):
+        for flags in ((), ('-fvisibility=hidden', '-Wl,--pack-dyn-relocs=relr')):
+            with tempfile.TemporaryDirectory() as d:
+                elf = renderer(d, *flags)
+            a = open_module(convert(elf))
+            b, c = open_module(nro(a)), open_module(elf)
+            self.assertEqual([type(x) for x in (a, b, c)], [NsoImage, NroImage, ElfImage])
+            self.assertEqual(b.syms, a.syms)
+            self.assertEqual(c.syms, a.syms)
+            self.assertEqual(sorted(c.pointers()), sorted(a.pointers()))
+            self.assertIn('hidden', [s[0] for s in c.static_syms])
+            words, lo = c.words(), c.segments['text'][0]
+            pairs = list(code_scan.address_pairs(words, lo))
+            names, used = code_scan.nvn_use(c, words, lo, pairs)
+            self.assertEqual(names, ['nvnCommandBufferSetPatchSize', 'nvnDeviceNeverCalled', 'nvnQueueSubmitCommands'])
+            self.assertEqual(used, ['nvnCommandBufferSetPatchSize', 'nvnQueueSubmitCommands'])
+            hidden = next(s[3] for s in c.static_syms if s[0] == 'hidden')
+            self.assertIn(hidden, code_scan.function_starts(words, lo, c.pointers(), pairs)[0])
+        self.assertIsNone(open_module(b'junk' * 100))
+
+    def test_jump_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            n = open_module(renderer(d))
+        kinds = code_scan.indirect_branches(n.words())
+        self.assertEqual(sum(v for k, v in kinds.items() if k.startswith('jump table')), 1, kinds)
+
+    def test_modules_in_the_romfs(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as exefs, tempfile.TemporaryDirectory() as romfs:
+            elf = renderer(d)
+            module = nro(open_module(convert(elf)))
+            with open(os.path.join(exefs, 'main'), 'wb') as f:
+                f.write(guest(d))
+            nrr = bytearray(0x370)
+            nrr[:4] = b'NRR0'
+            struct.pack_into('<QIIII', nrr, 0x330, 0x0100000000001234, len(nrr), 0, 0x350, 1)
+            nrr[0x350:] = hashlib.sha256(module).digest()
+            for fn, body in (('r.nro', module), ('r.nrs', elf), ('r.nrr', nrr), ('._r.nro', b'junk')):
+                with open(os.path.join(romfs, fn), 'wb') as f:
+                    f.write(body)
+            r = exefs_report.build(exefs, exefs_report.lasrecomp_info(os.path.join(ROOT, 'reference', 'LASRecomp')), romfs)
+        self.assertEqual(list(r['modules']), ['main', 'r.nro', 'r.nrs'])
+        self.assertEqual(r['errors'], {})
+        self.assertEqual(r['module_lists']['r.nrr'], {'program_id': '0100000000001234', 'entries': 1, 'found': ['r.nro']})
+        self.assertEqual(r['modules']['r.nro']['code']['nvn_used'], ['nvnCommandBufferSetPatchSize', 'nvnQueueSubmitCommands'])
+        self.assertIn('loaded by code: 2', exefs_report.markdown(r))
+
+
 class Report(unittest.TestCase):
     def test_exefs(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as exefs:
@@ -101,7 +193,8 @@ class Report(unittest.TestCase):
         self.assertEqual(m['code']['svcs'], {'0x01': 1, '0x4b': 1})
         self.assertEqual(r['svcs_not_in_lasrecomp'], ['0x4b CreateCodeMemory (JIT)'])
         self.assertEqual(m['code']['features']['v8.1 atomic (LDADD/SWP..)'], 1)
-        self.assertEqual(m['code']['lasrecomp_unsupported']['words'], 1)
+        self.assertEqual(m['code']['lasrecomp_unsupported']['reasons']['ldst reg atomic/pac'], 1)
+        self.assertEqual(m['code']['foreign_cpu_instructions_among_code'], {'v8.1 atomic (LDADD/SWP..)': 1})
         self.assertIn('dynamic modules (nn::ro)', m['import_groups'])
         self.assertEqual(r['unresolved_imports'], ['_ZN2nn2ro10LoadModuleEv'])
         nvn = r['nvn_against_lasrecomp']
