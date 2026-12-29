@@ -22,6 +22,7 @@ namespace nx {
 // ---- memory.cpp: the guest's address space above the modules. Ranges the guest has not mapped cannot be accessed.
 void memory_init();
 bool memory_svc(Cpu *c, uint32_t number);  // false: not a memory call
+uint64_t memory_after(uint64_t addr);  // how many bytes from there on are mapped
 void memory_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm);
 struct ProcessInfo {
     uint64_t title_id = 0, system_resource = 0, stack = 0x100000;

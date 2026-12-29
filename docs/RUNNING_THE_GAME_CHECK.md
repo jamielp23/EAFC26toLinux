@@ -31,7 +31,7 @@ podman run -it --name fc26 -v "$HOME/fc26:/work" -w /work docker.io/library/ubun
 The prompt now begins with `root@`. That is the container; it sees only the folder `fc26`.
 
 ```bash
-apt update && apt install -y git clang lld python3-venv
+apt update && apt install -y git clang lld python3-venv glslang-tools spirv-tools
 ```
 
 ```bash
@@ -70,6 +70,9 @@ After the check above has compiled everything:
 This starts the translated game for at most a minute. No window opens: it is expected to stop early, and the result says where.
 The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions, services and game files,
 addresses, counts, and what the game itself prints. Game files are only read. Saves go to `generated/game/saves`.
+
+The game's shaders are translated on the way, to `generated/game/shaders`, and checked if `glslang-tools` and `spirv-tools` are installed
+(only the counts and the compiler's messages reach the report). **Do not share that folder.** Nothing is drawn yet.
 
 ## Later
 

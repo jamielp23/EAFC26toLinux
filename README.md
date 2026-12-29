@@ -37,6 +37,7 @@ No game file belongs in this repository: not the NSPs, nothing extracted from th
 | `recompiler/jump_tables.py` | Finds the targets of computed jumps |
 | `runtime/loader/` | Loads and links the modules at run time (C++20) |
 | `runtime/core/` | Memory, calls, thread-local variables and start-up; uses LASRecomp's kernel, unchanged |
+| `runtime/graphics/` | NVN and the display: takes the game's command lists and translates its shaders; draws nothing yet |
 | `runtime/services/` | System services that LASRecomp's versions do not fit |
 
 ## Checking the recompiled game

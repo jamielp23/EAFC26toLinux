@@ -189,6 +189,15 @@ void query(uint64_t a, uint64_t out) {
 }
 }  // namespace
 
+uint64_t memory_after(uint64_t a) {
+    std::lock_guard l(g_lock);
+    auto it = g_ranges.upper_bound(a);
+    if (it == g_ranges.begin() || (--it)->second.end <= a) return 0;
+    uint64_t end = a;
+    for (; it != g_ranges.end() && (end == a || it->first == end) && it->second.type != kInaccessible && it->second.perm; ++it) end = it->second.end;
+    return end - a;
+}
+
 void memory_init() {
     // The whole window, around the modules, which are there already.
     std::vector<std::pair<uint64_t, uint64_t>> parts{{kAlias, kAliasSize}};

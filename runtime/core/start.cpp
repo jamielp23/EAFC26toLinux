@@ -11,6 +11,7 @@
 #include <mutex>
 #include <set>
 
+#include "../graphics/graphics.hpp"
 #include "../services/files.hpp"
 #include "core.hpp"
 
@@ -77,18 +78,13 @@ template <int kWhat> void watch_open(Cpu *c) {  // (handle *out, const char *pat
         LOG("[fs] the game cannot open %s%s: %u-%04u\n", kWhat ? "the folder " : "", path.c_str(), 2000 + (result & 0x1FF), result >> 9 & 0x1FFF);
 }
 
-void nothing(Cpu *c) { c->x[0] = 0; }
-
 uint64_t host_symbol(std::string_view s) {
     if (s == "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci") return host_function(s, watch_open<0>);
     if (s == "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci") return host_function(s, watch_open<1>);
-    // The console's graphics driver is not there: the host replaces NVN, which is above it (as LASRecomp does).
-    for (std::string_view n : {"_ZN2nv18InitializeGraphicsEPvm", "_ZN2nv16FinalizeGraphicsEv", "_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
-                               "_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_"})
-        if (s == n) return host_function(s, nothing);
+    if (const uint64_t f = graphics_function(s)) return f;
     if (s == "__nnmusl_init_dso") return host_function(s, watch_init_dso);
     // The original would do the wrong thing without a word: better to stop there.
-    for (std::string_view n : {"longjmp", "_longjmp", "siglongjmp", "nvnBootstrapLoader"})
+    for (std::string_view n : {"longjmp", "_longjmp", "siglongjmp"})
         if (s == n) return host_function(s, nullptr);
     return module_function(s);
 }
@@ -110,6 +106,7 @@ int run(int argc, char **argv) {
             continue;
         if (a.starts_with("--romfs=")) { romfs = argv[i] + 8; continue; }
         if (a.starts_with("--saves=")) { saves = argv[i] + 8; continue; }
+        if (a.starts_with("--shaders=")) { graphics_folder(argv[i] + 10); continue; }
         files.push_back(argv[i]);
     }
     if (files.size() != rt_module_count) throw LoadError("want one file for each module: " + std::to_string(rt_module_count));

@@ -17,7 +17,8 @@ from random import Random
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.dont_write_bytecode = True
-sys.path[:0] = [os.path.join(ROOT, 'tests', 'support'), os.path.join(ROOT, 'recompiler')]
+sys.path[:0] = [os.path.join(ROOT, 'tests', 'support'), os.path.join(ROOT, 'tests', 'game'), os.path.join(ROOT, 'recompiler')]
+import check_shaders  # noqa: E402
 import generate  # noqa: E402
 import runtime_build  # noqa: E402
 from elf2nso import convert, to_nro  # noqa: E402
@@ -107,10 +108,12 @@ def main():
             print(f'FAILED: RomFS image of {count} files: {r.stdout}{r.stderr}')
     print('RomFS images compared with LASRecomp\'s: 8')
 
+    shaders = os.path.join(build, 'shaders')
+
     def run(what, options, code, *patterns, times=1):
         nonlocal bad
         for i in range(times):
-            r = subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, *options, *files], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, '--shaders=' + shaders, *options, *files], capture_output=True, text=True, timeout=120)
             numbers.extend(int(n) for n in re.findall(r'save number: (\d+)', r.stderr))
             missing = [p for p in patterns if not re.search(p, r.stderr)]
             if r.returncode != code or missing:
@@ -119,13 +122,26 @@ def main():
                 return
         print(f'ok: {what}' + (f', {times} times' if times > 1 else ''))
         return r
-    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n', times=20)
+    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
+            r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'geom: 1 different ones, 0 translated',
+            r'not translated, 1 times: cset\n', times=20)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
         order = re.findall(r'\[start\] (nn::init::Start calls its function \d|initialising \w+|__nnmusl_init_dso)', r.stderr)
         if order != ['nn::init::Start calls its function 1', 'initialising sdk', 'nn::init::Start calls its function 2', 'initialising main', '__nnmusl_init_dso', 'initialising plugin']:
             bad += 1
             print('FAILED: order of the start-up', order)
+    lines = check_shaders.summary(shaders)
+    if lines != ['[shaders] frag: 1 of 1 translated ones are valid SPIR-V']:
+        bad += 1
+        print('FAILED: shader check:', lines)
+    for f in os.listdir(shaders):  # spoilt, it must be noticed
+        with open(os.path.join(shaders, f), 'a') as h:
+            h.write('nonsense')
+    lines = check_shaders.summary(shaders)
+    if len(lines) != 2 or ' 0 of 1 ' not in lines[0] or '1 times not valid GLSL' not in lines[1]:
+        bad += 1
+        print('FAILED: shader check with a bad shader:', lines)
     if numbers != list(range(20)):
         bad += 1
         print('FAILED: saves did not last from run to run, or kept what was not committed:', numbers)
@@ -135,7 +151,7 @@ def main():
     os.makedirs(os.path.join(cache, '_', 'half'))
     run('a save after an interrupted commit', [], 0, r'save number: 999\n', r'guest failures: 0\n')
     run('thread-local variables without their description', ['--test=6'], 3, r'\[end\] thread-local variable of plugin used')
-    run('a function the runtime lacks', ['--test=1'], 3, r'\[end\] the game needs nvnBootstrapLoader', r'called from main\+0x\w+ \(nnMain')
+    run('a function the runtime lacks', ['--test=1'], 3, r'\[end\] the game needs nvnNotThere', r'called from main\+0x\w+ \(nnMain')
     run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
     run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[end\] still running after 2 seconds')

@@ -8,8 +8,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
-       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp']
-THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')]
+       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp',
+       'graphics/nvn.cpp', 'graphics/shaders.cpp']
+THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
+    [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]
 # Corrections to LASRecomp's code. They go into a copy in the build folder: reference/ stays as it is. The text must be found exactly once.
 CORRECTIONS = {'kernel.c': [(
     # svcWaitProcessWideKeyAtomic gave up the mutex before it marked the key as waited for. The SDK only signals a key with that mark, so a

@@ -1,0 +1,137 @@
+// Translates every shader the game brings, once, from Maxwell machine code to GLSL (LASRecomp's nvn/maxwell/translate.c), and counts what
+// cannot be translated and why. The results are generated from the game's code: they stay in the build folder.
+#include <unistd.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <vector>
+
+#include "../core/core.hpp"
+#include "graphics.hpp"
+extern "C" {
+#include "nvn/maxwell/shader.h"
+}
+
+namespace nx {
+namespace {
+constexpr const char *kStage[6] = {"vert", "frag", "geom", "tesc", "tese", "comp"};
+constexpr uint64_t kMost = 0x40000;  // bytes of one shader; the translator reads no more than 65,536 instructions either
+struct Job { std::vector<uint8_t> code; int stage; uint64_t hash; };
+std::mutex g_lock;
+std::condition_variable g_more;
+std::deque<Job> g_jobs;
+std::set<uint64_t> g_seen;
+std::string g_folder;
+struct Count { unsigned seen = 0, translated = 0, memory = 0; } g_count[6];
+std::map<std::string, unsigned> g_reasons;
+bool g_busy = false;
+
+uint64_t word(const uint8_t *p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
+
+// Where the instructions end, by the translator's own rule: a branch to itself after the last one, or an empty word.
+uint64_t end_of(const uint8_t *code, uint64_t limit, int stage) {
+    const uint64_t start = stage == STAGE_COMPUTE ? 0 : 0x80;
+    uint64_t end = start;
+    for (uint64_t at = start, i = 0; at + 8 <= limit; at += 8, i++) {
+        const uint64_t w = word(code + at);
+        if (i % 4 == 0) continue;
+        if ((w & 0xFFF0000000000000) == 0xE240000000000000 && (w >> 20 & 0xFFFFFF) == 0xFFFFF8 && end > start) return at + 8;
+        if (!w && i > 4) return at;
+        end = at + 8;
+    }
+    return end;
+}
+
+std::string reason(std::string e) {  // the same for all shaders with the same trouble: without the place, and the opcode without its operands
+    if (const size_t at = e.find(" at 0x"); at != e.npos) e.resize(at);
+    if (e.starts_with("unknown instruction ") && e.size() >= 36) e = e.substr(0, 25) + "...";
+    return e;
+}
+
+void work() {
+    for (;;) {
+        std::unique_lock l(g_lock);
+        g_busy = false;
+        g_more.wait(l, [] { return !g_jobs.empty(); });
+        g_busy = true;
+        Job job = std::move(g_jobs.front());
+        g_jobs.pop_front();
+        l.unlock();
+        ShaderKey key = {};
+        key.glsl = 1;
+        key.vs_out_mask = ~0u;
+        maxwell_gmem_base = GUEST_LO, maxwell_gmem_size = 0x320000000;
+        maxwell_const_data = nullptr, maxwell_const_size = 0;
+        const uint64_t size = job.code.size();
+        job.code.resize(size + 64);  // (it reads whole bundles)
+        ShaderInfo *s = nullptr;
+        std::string why;
+        if (job.stage == STAGE_VERTEX || job.stage == STAGE_FRAGMENT || job.stage == STAGE_COMPUTE) {
+            s = maxwell_translate(job.code.data(), size, job.stage, &key);
+            if (!s->msl) why = reason(s->error[0] ? s->error : "no reason given");
+        } else {
+            why = std::string("no translation for this stage: ") + kStage[job.stage];
+        }
+        char name[40];
+        std::snprintf(name, sizeof name, "%016llx.%s", (unsigned long long)job.hash, kStage[job.stage]);
+        l.lock();
+        Count &n = g_count[job.stage];
+        if (s && s->msl) n.translated++, n.memory += s->uses_gmem;
+        else g_reasons[why]++;
+        const std::string folder = g_folder;
+        l.unlock();
+        if (s && s->msl && !folder.empty()) std::ofstream(folder + "/" + name) << s->msl;
+        if (s) maxwell_free(s);
+    }
+}
+}  // namespace
+
+void shader_folder(const char *folder) {
+    std::error_code e;
+    std::filesystem::create_directories(folder, e);
+    for (const auto &f : std::filesystem::directory_iterator(folder, e))  // (only what an earlier start left here)
+        for (const char *s : kStage)
+            if (f.path().extension() == std::string(".") + s && f.path().stem().string().size() == 16) std::filesystem::remove(f.path(), e);
+    std::lock_guard l(g_lock);
+    g_folder = folder;
+}
+
+void shader_seen(const uint8_t *code, uint64_t limit, int stage) {
+    const uint64_t size = end_of(code, std::min(limit, kMost), stage);
+    uint64_t h = 0xcbf29ce484222325 ^ uint64_t(stage);
+    for (uint64_t i = 0; i < size; i++) h = (h ^ code[i]) * 0x100000001b3;
+    std::lock_guard l(g_lock);
+    if (!g_seen.insert(h).second) return;
+    static bool started = false;
+    if (!started) started = true, std::thread(work).detach();
+    g_count[stage].seen++;
+    g_jobs.push_back({{code, code + size}, stage, h});
+    g_more.notify_one();
+}
+
+void shader_report() {
+    std::unique_lock l(g_lock, std::defer_lock);
+    for (int i = 0; i < 500; i++) {  // (what is still waiting: at most five seconds)
+        l.lock();
+        if (g_jobs.empty() && !g_busy) break;
+        l.unlock();
+        usleep(10000);
+    }
+    if (!l.owns_lock()) l.lock();
+    for (int i = 0; i < 6; i++)
+        if (g_count[i].seen)
+            LOG("[shaders] %s: %u different ones, %u translated, %u of them use memory by address\n", kStage[i], g_count[i].seen, g_count[i].translated, g_count[i].memory);
+    if (!g_jobs.empty()) LOG("[shaders] %zu not looked at yet\n", g_jobs.size());
+    std::vector<std::pair<unsigned, std::string>> why;
+    for (const auto &[r, n] : g_reasons) why.push_back({n, r});
+    std::sort(why.rbegin(), why.rend());
+    for (size_t i = 0; i < why.size() && i < 40; i++) LOG("[shaders] not translated, %u times: %s\n", why[i].first, why[i].second.c_str());
+}
+}  // namespace nx

@@ -7,6 +7,7 @@ extern "C" {
 #include "rumble.h"
 ::Module g_modules[4];  // only for its own memory map, which core/memory.cpp replaces
 int g_nmodules = 0;
+const char *g_romfs_dir = "";
 uint64_t plat_now_ns(void) {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);

@@ -532,7 +532,106 @@ static void audio(void) {
     CHECK(!call(get_service("audren:u"), 2, (u64[]){0}, 8, NONE) && out_handle && call(out_handle, 15, (u64[]){0}, 8, NONE) == (153 | 513 << 9));
 }
 
-extern u64 nvnBootstrapLoader(u64);
+extern void *nvnBootstrapLoader(const char *);
+extern u32 display_open(u64 *) __asm__("_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE");
+extern u32 layer_open(u64 *, u64, u64) __asm__("_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayEPKNS0_21LayerCreationSettingsE");
+extern u32 window_of(u64 *, u64) __asm__("_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE");
+extern u32 latest_frame(u64 *, u64) __asm__("_ZN2nn2vi20GetLatestFrameNumberEPmPKNS0_5LayerE");
+// NVN, by name as the game does it. Its objects are only storage to the caller.
+typedef struct { u64 space[32]; } Object;
+static u8 pool_memory[0x40000] __attribute__((aligned(0x1000)));
+static u64 (*nvn_find)(Object *, const char *);
+static Object device;
+#define NVN(name, ...) ((u64 (*)())nvn_find(&device, "nvn" #name))(__VA_ARGS__)
+static u64 more_memory, asked_for_memory;
+static void out_of_memory(Object *commands, u32 event, u64 least, Object *pool) {
+    asked_for_memory++;
+    NVN(CommandBufferAddCommandMemory, commands, pool, more_memory, 0x1000ull);
+    more_memory += 0x1000;
+}
+static u64 clock_now(void) { u64 v; __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v)); return v; }
+
+static void graphics(void) {
+    static Object builder, pool, queue, commands, sync, event, texture[2], window, program[3], layer;
+    static u8 control[0x800];
+    nvn_find = nvnBootstrapLoader("nvnDeviceGetProcAddress");
+    CHECK(nvn_find && (u64)nvn_find(&device, "nvnDeviceGetProcAddress") == (u64)nvn_find);
+    NVN(DeviceBuilderSetDefaults, &builder);
+    CHECK(NVN(DeviceInitialize, &device, &builder) == 1);
+    int major = 0, minor = 0;
+    NVN(DeviceGetInteger, &device, 0, &major), NVN(DeviceGetInteger, &device, 1, &minor);
+    CHECK(major == 53 && minor > 207);
+    NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder);
+    NVN(MemoryPoolBuilderSetStorage, &builder, pool_memory, (u64)sizeof pool_memory);
+    CHECK(NVN(MemoryPoolInitialize, &pool, &builder) == 1 && NVN(MemoryPoolMap, &pool) == (u64)pool_memory);
+    NVN(QueueBuilderSetDevice, &builder, &device), NVN(QueueBuilderSetDefaults, &builder);
+    CHECK(NVN(QueueInitialize, &queue, &builder) == 1);
+    CHECK(NVN(SyncInitialize, &sync, &device) == 1);
+    NVN(EventBuilderSetDefaults, &builder), NVN(EventBuilderSetStorage, &builder, &pool, 0x100ull);
+    CHECK(NVN(EventInitialize, &event, &builder) == 1);
+
+    // Shaders: one that translates, the same again, one with an instruction (CSET) that is not translated, and one of a kind that has no translation
+    static const u64 code[4] = {0x001fc400fe2007f1, 0x0103f8000007f000, 0xe30000000007000f, 0xe2400fffff87000f};
+    for (int i = 0; i < 4; i++) {
+        u8 *at = pool_memory + 0x2000 + i * 0x400;
+        *(u32 *)at = 0x12345678, *(u32 *)(at + 0x30) = (i == 3 ? 4 : 5) << 10, *(u32 *)(at + 0x30 + 0x48) = 0xF;
+        for (int k = 0; k < 4; k++) ((u64 *)(at + 0x80))[k] = i == 2 && k == 1 ? 0x5098000000000000 : code[k];
+        ((u64 *)(at + 0x80))[4] = i;  // (behind the end: must not make a difference)
+        const u64 data[2] = {(u64)at, (u64)control};
+        Object *p = &program[i > 2 ? 2 : i];
+        CHECK(NVN(ProgramInitialize, p, &device) == 1 && NVN(ProgramSetShaders, p, 1, data) == 1);
+    }
+
+    // A list longer than its memory, with everything in it that the processor can see
+    CHECK(NVN(CommandBufferInitialize, &commands, &device) == 1);
+    NVN(CommandBufferSetMemoryCallback, &commands, out_of_memory), NVN(CommandBufferSetMemoryCallbackData, &commands, &pool);
+    more_memory = 0x10000;
+    NVN(CommandBufferAddCommandMemory, &commands, &pool, 0xF000ull, 0x1000ull), NVN(CommandBufferAddControlMemory, &commands, pool_memory + 0x8000, 0x1000ull);
+    NVN(CommandBufferBeginRecording, &commands);
+    const u64 at = (u64)pool_memory;
+    static const u8 numbers[24] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
+    NVN(CommandBufferUpdateUniformBuffer, &commands, at + 0x200, 0x100ull, 8ull, 24ull, numbers);
+    NVN(CommandBufferBindProgram, &commands, &program[0], 0x1Fu);
+    for (int i = 0; i < 200; i++) NVN(CommandBufferDrawArrays, &commands, 4, i, 3);
+    NVN(CommandBufferCopyBufferToBuffer, &commands, at + 0x208, at + 0x300, 16ull, 0);
+    NVN(CommandBufferClearBuffer, &commands, at + 0x400, 32ull, 0xABCD1234u);
+    NVN(CommandBufferReportCounter, &commands, 0, at + 0x500);
+    NVN(CommandBufferSignalEvent, &commands, &event, 0, 0, 0, 77u);
+    const u64 list = NVN(CommandBufferEndRecording, &commands);
+    CHECK(asked_for_memory >= 3 && !pool_memory[0x300] && *(u32 *)(pool_memory + 0x100) == 0);  // (nothing happens before it is handed in)
+    NVN(QueueSubmitCommands, &queue, 1, &list), NVN(QueueFenceSync, &queue, &sync, 0, 0), NVN(QueueFlush, &queue);
+    CHECK(NVN(SyncWait, &sync, 1000000000ull) <= 1);
+    CHECK(pool_memory[0x208] == 1 && pool_memory[0x21F] == 24 && !pool_memory[0x207] && !pool_memory[0x220]);
+    CHECK(pool_memory[0x300] == 1 && pool_memory[0x30F] == 16 && !pool_memory[0x310]);
+    CHECK(*(u32 *)(pool_memory + 0x400) == 0xABCD1234 && *(u32 *)(pool_memory + 0x41C) == 0xABCD1234 && !pool_memory[0x420]);
+    CHECK(*(u32 *)(pool_memory + 0x100) == 77 && NVN(EventGetValue, &event) == 77);
+    const u64 then = NVN(DeviceGetTimestampInNanoseconds, &device, at + 0x500), now = NVN(DeviceGetCurrentTimestampInNanoseconds, &device);
+    CHECK(then <= now && now - then < 5000000000ull);
+
+    // The window: its pictures in turn, at the display's pace
+    CHECK(!display_open(&builder.space[0]) && !layer_open(&layer.space[0], builder.space[0], 0) && !window_of(&layer.space[1], layer.space[0]) && layer.space[1]);
+    NVN(TextureBuilderSetDevice, &builder, &device), NVN(TextureBuilderSetDefaults, &builder);
+    NVN(TextureBuilderSetSize2D, &builder, 64, 64), NVN(TextureBuilderSetFormat, &builder, 0x25), NVN(TextureBuilderSetStorage, &builder, &pool, 0x20000ull);
+    CHECK(NVN(TextureBuilderGetStorageSize, &builder) == 64 * 64 * 4);
+    for (int i = 0; i < 2; i++) CHECK(NVN(TextureInitialize, &texture[i], &builder) == 1);
+    const u64 pictures[2] = {(u64)&texture[0], (u64)&texture[1]};
+    NVN(WindowBuilderSetDevice, &builder, &device), NVN(WindowBuilderSetDefaults, &builder), NVN(WindowBuilderSetNativeWindow, &builder, layer.space[1]);
+    NVN(WindowBuilderSetTextures, &builder, 2, pictures);
+    CHECK(NVN(WindowInitialize, &window, &builder) == 1);
+    for (int pace = 1; pace <= 2; pace++) {
+        NVN(WindowSetPresentInterval, &window, pace);
+        const u64 start = clock_now();
+        for (int i = 0; i < 6; i++) {
+            int turn = -1;
+            CHECK(!NVN(WindowAcquireTexture, &window, &sync, &turn) && turn == i % 2);
+            NVN(QueuePresentTexture, &queue, &window, turn);
+        }
+        const u64 took = (clock_now() - start) * 10 / 192;  // microseconds
+        CHECK(took > 16600 * 5 * pace && took < 16700 * 6 * pace + 400000);
+    }
+    u64 frame = 0;
+    CHECK(!latest_frame(&frame, layer.space[0]) && frame == 12);
+}
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
     u64 o[2];
@@ -547,12 +646,13 @@ EXPORT void nnMain(u64 test) {
     applet();
     network();
     audio();
+    graphics();
     threads();
     service();
     tiny_service();
     print("guest checks: ", checks);
     print("guest failures: ", failures);
-    if (test == 1) nvnBootstrapLoader(1);
+    if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
     if (test == 3) {
         CHECK(!svc_event(0, 0, 0, 0, 0, 0, o));

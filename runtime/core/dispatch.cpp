@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 
+#include "../graphics/graphics.hpp"
 #include "core.hpp"
 
 extern "C" {
@@ -169,6 +170,7 @@ void print_calls() {
 void stop(int status) {
     alarm(20);  // (should the report itself get stuck, for example on a lock)
     print_calls();
+    graphics_report();
     kernel_dump_threads("[threads]");
     LOG("[end] %s", *g_reason ? g_reason : "stopped\n");
     _exit(status);
