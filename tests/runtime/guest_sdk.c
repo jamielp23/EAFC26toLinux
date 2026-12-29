@@ -8,6 +8,7 @@ typedef unsigned u32;
                      "x16", "x17", "x18", "memory", "cc"); if (out) out[0] = x1, out[1] = x2; return x0;
 #define CALL(name, n) EXPORT u64 name(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 *out) { SVC(n) }
 CALL(svc_set_heap, 0x01) CALL(svc_permission, 0x02) CALL(svc_map, 0x04) CALL(svc_unmap, 0x05) CALL(svc_query, 0x06)
+CALL(svc_map_shared, 0x13) CALL(svc_unmap_shared, 0x14)
 CALL(svc_create_thread, 0x08) CALL(svc_start_thread, 0x09) CALL(svc_exit_thread, 0x0A) CALL(svc_sleep, 0x0B)
 CALL(svc_signal, 0x11) CALL(svc_wait, 0x18) CALL(svc_lock, 0x1A) CALL(svc_unlock, 0x1B) CALL(svc_wait_key, 0x1C) CALL(svc_signal_key, 0x1D)
 CALL(svc_connect, 0x1F) CALL(svc_request, 0x21) CALL(svc_break, 0x26) CALL(svc_print, 0x27) CALL(svc_info, 0x29)

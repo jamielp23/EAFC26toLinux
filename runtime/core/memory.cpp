@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #include "core.hpp"
 
@@ -14,7 +15,8 @@ namespace {
 // Where MapPhysicalMemory puts things: as large as on the console with 39-bit addresses, so outside the window of rt.h. Only addresses.
 constexpr uint64_t kAlias = 0x1000000000, kAliasSize = 0x1000000000;
 constexpr uint64_t kPage = 0x1000, kApplicationMemory = 0xCD500000;  // (what an application gets on the console)
-enum Type : uint32_t { kFree = 0, kCode = 3, kCodeData = 4, kNormal = 5, kShared = 6, kStackMemory = 0xB, kThreadLocal = 0xC };
+enum Type : uint32_t { kFree = 0, kCode = 3, kCodeData = 4, kNormal = 5, kShared = 6, kStackMemory = 0xB, kThreadLocal = 0xC,
+                      kInaccessible = 0x10 };  // (the host's own part of the window)
 enum Result : uint32_t { kOk = 0, kInvalidSize = 0xCA01, kInvalidAddress = 0xCC01, kOutOfMemory = 0xD001, kInvalidState = 0xD401,
                          kInvalidPermission = 0xD801, kInvalidRange = 0xDC01, kInvalidHandle = 0xE401 };
 
@@ -48,8 +50,13 @@ template <class F> void each(uint64_t a, uint64_t n, F f) {
 
 bool mapped(uint64_t a, uint64_t n) {
     uint64_t at = a;
-    each(a, n, [&](uint64_t start, Range &r) { if (start == at) at = r.end; });
+    each(a, n, [&](uint64_t start, Range &r) { if (start == at && r.type != kInaccessible) at = r.end; });
     return at == a + n;
+}
+
+bool is_free(uint64_t a, uint64_t n) {
+    auto it = g_ranges.lower_bound(a);
+    return (it == g_ranges.end() || it->first >= a + n) && (it == g_ranges.begin() || std::prev(it)->second.end <= a);
 }
 
 void map(uint64_t a, uint64_t n, uint32_t type, uint32_t perm) {
@@ -69,7 +76,8 @@ void unmap(uint64_t a, uint64_t n) {
 
 uint64_t used() {
     uint64_t n = 0;
-    for (const auto &[a, r] : g_ranges) n += r.end - a;
+    for (const auto &[a, r] : g_ranges)
+        if (r.type != kInaccessible) n += r.end - a;
     return n;
 }
 
@@ -85,7 +93,7 @@ uint32_t set_heap(uint64_t n) {
 // The kernel forbids access to `from` while it is mapped at `to`, so a copy cannot be told from a second mapping.
 uint32_t map_memory(uint64_t to, uint64_t from, uint64_t n) {
     if (!n || !aligned(to | from, n)) return kInvalidAddress;
-    if (!inside(to, n, GUEST_STACK_BASE, STACK_SIZE) || !mapped(from, n)) return kInvalidState;
+    if (!inside(to, n, GUEST_STACK_BASE, STACK_SIZE) || !is_free(to, n) || !mapped(from, n)) return kInvalidState;
     map(to, n, kStackMemory, 3), protect(to, n, 3);
     std::memcpy(host(to), host(from), n);
     each(from, n, [](uint64_t, Range &r) { r.perm = 0, r.attribute |= 1; });  // (locked)
@@ -100,6 +108,33 @@ uint32_t unmap_memory(uint64_t to, uint64_t from, uint64_t n) {
     each(from, n, [](uint64_t, Range &r) { r.perm = 3, r.attribute &= ~1u; });
     std::memcpy(host(from), host(to), n);
     unmap(to, n);
+    return kOk;
+}
+
+// Anywhere in the region that GetInfo 12 and 13 name, except in the heap's: the SDK picks a random free place there.
+// It tries another one if it is told that a place is taken (kInvalidState), but gives up at any other error.
+uint32_t map_shared(uint32_t handle, uint64_t a, uint64_t n, uint32_t perm) {
+    KObject *o = handle_get(handle);
+    if (!o || o->type != KOBJ_SHMEM) return kInvalidHandle;
+    auto *s = reinterpret_cast<KSharedMem *>(o);
+    if (!aligned(a, 0)) return kInvalidAddress;
+    if (!n || !aligned(0, n) || n != s->size) return kInvalidSize;
+    if (!inside(a, n, GUEST_LO, GUEST_SIZE) || (a < HEAP_BASE + HEAP_MAX && a + n > HEAP_BASE)) return kInvalidRange;
+    if (!is_free(a, n)) return kInvalidState;
+    map(a, n, kShared, perm & 3), protect(a, n, 3);  // (the host writes there, whatever the guest may)
+    s->guest_addr = a;
+    if (s->on_map) s->on_map(s);
+    return kOk;
+}
+
+uint32_t unmap_shared(uint32_t handle, uint64_t a, uint64_t n) {
+    KObject *o = handle_get(handle);
+    if (!o || o->type != KOBJ_SHMEM) return kInvalidHandle;
+    if (!n || !aligned(a, n)) return kInvalidAddress;
+    bool shared = mapped(a, n);
+    each(a, n, [&](uint64_t, Range &r) { shared &= r.type == kShared; });
+    if (!shared) return kInvalidState;
+    unmap(a, n);
     return kOk;
 }
 
@@ -155,10 +190,21 @@ void query(uint64_t a, uint64_t out) {
 }  // namespace
 
 void memory_init() {
-    for (auto [at, size] : {std::pair{uint64_t(HLE_BASE), GUEST_HI - HLE_BASE}, {kAlias, kAliasSize}}) {
+    // The whole window, around the modules, which are there already.
+    std::vector<std::pair<uint64_t, uint64_t>> parts{{kAlias, kAliasSize}};
+    std::map<uint64_t, uint64_t> modules;
+    for (const Module *m : g_loader.modules()) modules[m->base] = m->base + m->size;
+    uint64_t from = GUEST_LO;
+    for (const auto &[start, end] : modules) {
+        if (start > from) parts.push_back({from, start - from});
+        from = std::max(from, end);
+    }
+    parts.push_back({from, GUEST_HI - from});
+    for (auto [at, size] : parts) {
         void *p = mmap(host(at), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
         if (p != host(at)) FATAL("the guest's address range at %llx is taken\n", (unsigned long long)at);
     }
+    map(HLE_BASE, HLE_SIZE, kInaccessible, 0), map(HLE_HEAP, HLE_HEAP_SIZE, kInaccessible, 0);
     protect(HLE_HEAP, HLE_HEAP_SIZE, 3);
     memory_add(TLS_BASE, TLS_SIZE, kThreadLocal, 3);
     protect(TLS_BASE, TLS_SIZE, 3);
@@ -192,18 +238,8 @@ bool memory_svc(Cpu *c, uint32_t number) {
     case 0x04: x[0] = map_memory(x[0], x[1], x[2]); return true;
     case 0x05: x[0] = unmap_memory(x[0], x[1], x[2]); return true;
     case 0x06: query(x[2], x[0]), x[0] = kOk, x[1] = 0; return true;
-    case 0x13: {  // MapSharedMemory(handle, addr, size, perm)
-        KObject *o = handle_get(uint32_t(x[0]));
-        if (!o || o->type != KOBJ_SHMEM) { x[0] = kInvalidHandle; return true; }
-        if (!x[2] || !aligned(x[1], x[2]) || !inside(x[1], x[2], HLE_BASE, GUEST_HI - HLE_BASE)) { x[0] = kInvalidAddress; return true; }
-        auto *s = reinterpret_cast<KSharedMem *>(o);
-        map(x[1], x[2], kShared, uint32_t(x[3]) & 3), protect(x[1], x[2], 3);  // (the host writes there, whatever the guest may)
-        s->guest_addr = x[1];
-        if (s->on_map) s->on_map(s);
-        x[0] = kOk;
-        return true;
-    }
-    case 0x14: unmap(x[1], x[2]), x[0] = kOk; return true;
+    case 0x13: x[0] = map_shared(uint32_t(x[0]), x[1], x[2], uint32_t(x[3])); return true;
+    case 0x14: x[0] = unmap_shared(uint32_t(x[0]), x[1], x[2]); return true;
     case 0x2C: x[0] = map_physical(x[0], x[1], true); return true;
     case 0x2D: x[0] = map_physical(x[0], x[1], false); return true;
     case 0x29: {  // GetInfo(_, what, handle, sub): the ones about memory and this title

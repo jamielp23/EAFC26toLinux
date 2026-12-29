@@ -7,7 +7,7 @@ typedef unsigned char u8;
 DECL(svc_set_heap) DECL(svc_permission) DECL(svc_map) DECL(svc_unmap) DECL(svc_query) DECL(svc_create_thread) DECL(svc_start_thread)
 DECL(svc_exit_thread) DECL(svc_sleep) DECL(svc_signal) DECL(svc_wait) DECL(svc_lock) DECL(svc_unlock) DECL(svc_wait_key) DECL(svc_signal_key)
 DECL(svc_connect) DECL(svc_request) DECL(svc_break) DECL(svc_print) DECL(svc_info) DECL(svc_map_physical) DECL(svc_unmap_physical)
-DECL(svc_event) DECL(svc_exit) DECL(svc_request_async) DECL(svc_preemption)
+DECL(svc_event) DECL(svc_exit) DECL(svc_request_async) DECL(svc_preemption) DECL(svc_map_shared) DECL(svc_unmap_shared)
 extern u64 thread_region(void);
 extern void set_tpidr(u64);
 extern void __nnmusl_init_dso(u64, u64);
@@ -222,6 +222,42 @@ static u32 get_service(const char name[8]) {
 }
 static u32 file_service(void) { return get_service("fsp-srv"); }
 
+// The SDK maps shared memory at a random place that is free: every such place has to do, and no other.
+static void shared_memory(void) {
+    CHECK(!call(get_service("time:u"), 20, 0, 0, NONE));
+    const u32 h = out_handle;
+    const u64 lo = info(12), hi = lo + info(13), heap = info(4), heap_end = heap + info(5), page = 0x1000, used = info(7);
+    CHECK(query(lo + 0x80000000).type == 0x10 && query(lo + 0x92000000).type == 0x10);  // the runtime's own (HLE_OFF, HLE_HEAP_OFF in rt.h)
+    int gaps = 0, taken = 0;
+    for (u64 at = lo; at < hi;) {
+        const Info i = query(at);
+        u64 end = i.addr + i.size < hi ? i.addr + i.size : hi;
+        if (i.type) {
+            taken++;
+            CHECK(svc_map_shared(h, at, page, 1, 0, 0, 0) == (at >= heap && at < heap_end ? 0xDC01 : 0xD401));
+            CHECK(svc_unmap_shared(h, at, page, 0, 0, 0, 0) == 0xD401);
+        } else if (at >= heap && at < heap_end) {
+            if (end > heap_end) end = heap_end;
+            CHECK(svc_map_shared(h, end - page, page, 1, 0, 0, 0) == 0xDC01);
+        } else {
+            if (at < heap && end > heap) end = heap;
+            gaps++;
+            const u64 places[3] = {at, at + (end - at) / 2 / page * page, end - page};
+            for (int k = 0; k < 3; k++) {
+                CHECK(!svc_map_shared(h, places[k], page, 1, 0, 0, 0) && *(volatile u64 *)(places[k] + 0x10));
+                const Info s = query(places[k]);
+                CHECK(s.type == 6 && s.addr == places[k] && s.size == page && s.perm == 1);
+                CHECK(svc_map_shared(h, places[k], page, 1, 0, 0, 0) == 0xD401);
+                CHECK(!svc_unmap_shared(h, places[k], page, 0, 0, 0, 0) && !query(places[k]).type);
+            }
+        }
+        at = end;
+    }
+    CHECK(gaps >= 5 && taken >= 8 && info(7) == used);
+    CHECK(svc_map_shared(h, hi, page, 1, 0, 0, 0) == 0xDC01 && svc_map_shared(h, lo + 1, page, 1, 0, 0, 0) == 0xCC01);
+    CHECK(svc_map_shared(h, hi - 2 * page, 2 * page, 1, 0, 0, 0) == 0xCA01 && svc_map_shared(0x7777, hi - page, page, 1, 0, 0, 0) == 0xE401);
+}
+
 static u32 rom;
 static u32 rom_read(void *to, u64 at, u64 n) { return call(rom, 0, (u64[]){at, n}, 16, (Buffers){.b = to, .nb = n}); }
 static u64 rom_table[10];
@@ -342,6 +378,7 @@ EXPORT void nnMain(u64 test) {
     memory();
     svc_connect(0, (u64)"sm:", 0, 0, 0, 0, o);
     session = (u32)o[0];
+    shared_memory();
     game_files();
     saves();
     applet();
