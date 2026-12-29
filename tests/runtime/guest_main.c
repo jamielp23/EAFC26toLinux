@@ -212,14 +212,15 @@ static u32 call(u32 handle, u32 command, const void *in, int size, Buffers b) {
 }
 #define NONE (Buffers){0}
 #define PATH(p) (Buffers){.x = p, .nx = sizeof(p)}
-static u32 file_service(void) {
+static u32 get_service(const char name[8]) {
     u32 *m = (u32 *)thread_region();
     for (int i = 0; i < 64; i++) m[i] = 0;
     m[0] = 17, m[1] = 2;
-    for (int i = 0; i < 8; i++) ((char *)&m[2])[i] = "fsp-srv"[i];
+    for (int i = 0; i < 8; i++) ((char *)&m[2])[i] = name[i];
     CHECK(!svc_request(session, 0, 0, 0, 0, 0, 0));
     return m[3];
 }
+static u32 file_service(void) { return get_service("fsp-srv"); }
 
 static u32 rom;
 static u32 rom_read(void *to, u64 at, u64 n) { return call(rom, 0, (u64[]){at, n}, 16, (Buffers){.b = to, .nb = n}); }
@@ -282,7 +283,9 @@ static void saves(void) {
     const u32 mount = out_handle;
     static u64 list[12 * 4];
     CHECK(!call(fs, 62, 0, 0, NONE));
-    CHECK(!call(out_handle, 0, 0, 0, (Buffers){.b = list, .nb = sizeof list}) && out_data[0] == 1 && list[6] == 0x100000 && (list[7] & 0xFFFF) == 3);
+    CHECK(!call(out_handle, 0, 0, 0, (Buffers){.b = list, .nb = sizeof list}) && (out_data[0] == 1 || out_data[0] == 2));
+    const u64 *last = list + 12 * (out_data[0] - 1);  // (from the second run on, applet() has made the first one)
+    CHECK(last[6] == 0x100000 && (last[7] & 0xFFFF) == 3);
     CHECK(!call(fs, 34, (u32[]){3}, 4, NONE) && out_data[0] == 0x100000 && out_data[1] == 0x80000);
     u64 number = 0;
     CHECK(call(mount, 8, (u32[]){1}, 4, PATH("/../../out")) == (2 | 6002 << 9));
@@ -308,6 +311,28 @@ static void saves(void) {
     CHECK(!call(mount, 11, 0, 0, PATH("/")) && out_data[0] == 0x100000 - 0x4000);
 }
 
+// The applet service: what it says about saves has to agree with the file system
+static void applet(void) {
+    const u32 fs = file_service();
+    struct { u64 space, attribute[8]; } first = {1};
+    ((u8 *)first.attribute)[0x20] = 5;
+    CHECK(!call(fs, 51, &first, 0x48, NONE));  // the first cache storage is always there
+    ((u8 *)first.attribute)[0x20] = 1;
+    first.attribute[1] = 77;
+    const u32 am = get_service("appletOE");
+    CHECK(!call(am, 0, 0, 0, NONE));
+    const u32 proxy = out_handle;
+    CHECK(!call(proxy, 20, 0, 0, NONE));
+    const u32 application = out_handle;
+    u64 user[5] = {1, 77, 0, 0x300000, 0x100000};
+    if (call(fs, 53, &first, 0x48, NONE)) CHECK(call(application, 26, user, 24, NONE) == (2 | 1002 << 9));
+    CHECK(!call(application, 20, user + 1, 16, NONE) && !call(fs, 53, &first, 0x48, NONE));
+    CHECK(!call(application, 25, user, 40, NONE) && !call(application, 26, user, 24, NONE) && out_data[0] == 0x300000 && out_data[1] == 0x100000);
+    if (call(fs, 34, (u32[]){2}, 4, NONE)) CHECK(!call(application, 27, (u64[]){2, 0x200000, 0x80000}, 24, NONE));
+    CHECK(!call(fs, 34, (u32[]){2}, 4, NONE) && out_data[0] == 0x200000 && !call(fs, 33, (u32[]){2}, 4, NONE));
+    CHECK(!call(proxy, 1, 0, 0, NONE) && !call(out_handle, 91, 0, 0, NONE) && out_handle);
+}
+
 extern u64 nvnBootstrapLoader(u64);
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
@@ -319,6 +344,7 @@ EXPORT void nnMain(u64 test) {
     session = (u32)o[0];
     game_files();
     saves();
+    applet();
     threads();
     service();
     tiny_service();

@@ -21,7 +21,7 @@ struct Host { std::string name; HostFn fn; std::atomic<uint64_t> calls{0}; };
 std::deque<Host> g_host;  // addresses HLE_BASE + 16 * index
 std::mutex g_host_lock;
 std::atomic<uint64_t> g_svc[0x80];
-struct Call { uint32_t number; uint64_t x[4], pc, lr, thread; };
+struct Call { uint32_t number, times; uint64_t x[4], pc, lr, thread; };
 Call g_last[64];  // the latest system calls (threads may overwrite each other's: a hint, not a record)
 std::atomic<uint64_t> g_last_count;
 
@@ -124,8 +124,8 @@ void print_calls() {
     const uint64_t n = g_last_count;
     for (uint64_t i = n > 64 ? n - 64 : 0; i < n; i++) {
         const Call &k = g_last[i % 64];
-        LOG("[last] thread %llu system call 0x%02x(%llx, %llx, %llx, %llx) in %s, from %s\n", (unsigned long long)k.thread, k.number, (unsigned long long)k.x[0],
-            (unsigned long long)k.x[1], (unsigned long long)k.x[2], (unsigned long long)k.x[3], describe(k.pc).c_str(), describe(k.lr).c_str());
+        LOG("[last] thread %llu system call 0x%02x(%llx, %llx, %llx, %llx) %s from %s\n", (unsigned long long)k.thread, k.number, (unsigned long long)k.x[0],
+            (unsigned long long)k.x[1], (unsigned long long)k.x[2], (unsigned long long)k.x[3], (k.times > 1 ? "and " + std::to_string(k.times - 1) + " more" : "in " + describe(k.pc) + ",").c_str(), describe(k.lr).c_str());
     }
     for (const Host &h : g_host)
         if (uint64_t n = h.calls) LOG("[calls] host %s: %llu\n", h.name.c_str(), (unsigned long long)n);
@@ -168,7 +168,11 @@ void las_svc(Cpu *c, uint32_t number, uint64_t pc);  // LASRecomp's kernel.c
 void rt_svc(Cpu *c, uint32_t number, uint64_t pc) {
     if (number < 0x80) g_svc[number].fetch_add(1, std::memory_order_relaxed);
     const KThread *t = kernel_current_thread();
-    g_last[g_last_count.fetch_add(1, std::memory_order_relaxed) % 64] = {number, {c->x[0], c->x[1], c->x[2], c->x[3]}, pc, c->x[30], t ? t->id : 0};
+    const uint64_t thread = t ? t->id : 0, count = g_last_count.load(std::memory_order_relaxed);
+    Call &before = g_last[(count - 1) % 64];
+    // The same again (another address, perhaps) only counts, or a loop would push out everything else. Not for messages.
+    if (count && number != 0x21 && before.number == number && before.lr == c->x[30] && before.thread == thread) before.times++;
+    else g_last[g_last_count.fetch_add(1, std::memory_order_relaxed) % 64] = {number, 1, {c->x[0], c->x[1], c->x[2], c->x[3]}, pc, c->x[30], thread};
     rt_unwind_point();
     if (memory_svc(c, number) || system_svc(c, number)) return;
     if (number == 0x07) {

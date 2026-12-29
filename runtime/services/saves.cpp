@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -97,6 +98,7 @@ std::vector<SaveKey> SaveStore::list() const {
         } else continue;
         if (exists(k)) out.push_back(k);
     }
+    std::ranges::sort(out, {}, &SaveKey::id);
     return out;
 }
 

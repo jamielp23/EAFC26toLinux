@@ -233,7 +233,7 @@ bool host_path(const FileSystem &f, const IpcReq *req, int i, std::string &to) {
     return true;
 }
 
-void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
+void filesystem_command(Service *s, IpcReq *req, IpcResp *resp) {
     auto *f = static_cast<FileSystem *>(s->state);
     std::lock_guard lock(g_lock);
     std::string p, q;
@@ -319,6 +319,13 @@ void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
+void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
+    filesystem_command(s, req, resp);
+    std::string p;
+    const auto *f = static_cast<FileSystem *>(s->state);
+    if (resp->result && host_path(*f, req, 0, p)) LOG("[save] command %u failed for %s: 2002-%04u\n", req->cmd, p.c_str() + f->root.size(), resp->result >> 9);
+}
+
 SaveKey key_of(const uint8_t *attribute) {  // nn::fs::SaveDataAttribute
     SaveKey k;
     k.type = attribute[0x20];
@@ -336,8 +343,8 @@ void open_save(const IpcReq *req, IpcResp *resp, bool read_only) {
     const SaveKey k = key_of(req->data + 8);
     std::lock_guard lock(g_lock);
     if (!g_saves->exists(k)) {
-        // The console makes these for the game before it asks; it makes cache storages itself.
-        const bool automatic = k.type == kAccountSave || k.type == kBcatSave || k.type == kDeviceSave || k.type == kTemporarySave;
+        // The console makes these before the game starts, the first cache storage among them: the SDK stops the game if that is missing.
+        const bool automatic = k.type == kAccountSave || k.type == kBcatSave || k.type == kDeviceSave || k.type == kTemporarySave || (k.type == kCacheSave && !k.index);
         if (!automatic || read_only) { resp->result = kTargetNotFound; return; }
         if (!g_saves->create(k, {})) { resp->result = kHostFailure; return; }
     }
@@ -354,12 +361,17 @@ void open_save(const IpcReq *req, IpcResp *resp, bool read_only) {
     give(resp, "IFileSystem", filesystem, new FileSystem{k, m.root, read_only});
 }
 
-void create_save(const uint8_t *attribute, int64_t size, int64_t journal, IpcResp *resp) {
-    const SaveKey k = key_of(attribute);
+uint32_t create_save(const SaveKey &k, int64_t size, int64_t journal) {
     std::lock_guard lock(g_lock);
     LOG("[save] create save type %u, index %u, %lld + %lld bytes\n", k.type, k.index, (long long)size, (long long)journal);
-    if (g_saves->exists(k)) resp->result = kPathAlreadyExists;
-    else if (!g_saves->create(k, {size, journal})) resp->result = kHostFailure;
+    if (g_saves->exists(k)) return kPathAlreadyExists;
+    return g_saves->create(k, {size, journal}) ? 0 : kHostFailure;
+}
+SaveKey key_for(uint8_t type, const uint8_t *user) {
+    SaveKey k;
+    k.type = type;
+    if (type == kAccountSave) std::memcpy(k.user, user, 16);
+    return k;
 }
 
 struct SaveInfo {  // nn::fs::SaveDataInfo
@@ -426,6 +438,31 @@ void saves_open(std::string folder) {
     g_saves->remove(temporary);  // it lasts as long as the game runs
 }
 
+uint32_t save_ensure(uint8_t type, const uint8_t *user) {
+    const SaveKey k = key_for(type, user);
+    std::lock_guard lock(g_lock);
+    return g_saves->exists(k) || g_saves->create(k, {}) ? 0 : kHostFailure;
+}
+uint32_t save_size(uint8_t type, const uint8_t *user, int64_t &data, int64_t &journal) {
+    const SaveKey k = key_for(type, user);
+    std::lock_guard lock(g_lock);
+    if (!g_saves->exists(k)) return kTargetNotFound;
+    const SaveSize s = g_saves->size(k);
+    data = s.data, journal = s.journal;
+    return 0;
+}
+uint32_t save_extend(uint8_t type, const uint8_t *user, int64_t data, int64_t journal) {
+    const SaveKey k = key_for(type, user);
+    std::lock_guard lock(g_lock);
+    if (!g_saves->exists(k)) return kTargetNotFound;
+    return g_saves->resize(k, {data, journal}) ? 0 : kHostFailure;
+}
+uint32_t cache_create(uint16_t index, int64_t data, int64_t journal) {
+    SaveKey k;
+    k.type = kCacheSave, k.index = index;
+    return create_save(k, data, journal);
+}
+
 static void fsp_srv_command(Service *s, IpcReq *req, IpcResp *resp) {
     const uint8_t *d = req->data;
     SaveKey k;
@@ -433,12 +470,12 @@ static void fsp_srv_command(Service *s, IpcReq *req, IpcResp *resp) {
     case 1: break;                                 // SetCurrentProcess
     case 18: resp->result = kNoSdCard; break;      // OpenSdCardFileSystem
     case 22: case 35:                              // CreateSaveDataFileSystem, ...WithHashSalt
-        create_save(d, in<int64_t>(req, 0x40), in<int64_t>(req, 0x48), resp);
+        resp->result = create_save(key_of(d), in<int64_t>(req, 0x40), in<int64_t>(req, 0x48));
         break;
     case 37: {                                     // CreateSaveDataFileSystemWithCreationInfo2: a buffer
         const IpcBuf *b = in_buf(req, 0);
         if (!b || b->size < 0x200) missing(s, req);
-        create_save(host(b->addr) + 8, int64_t(LD64(b->addr + 0x48)), int64_t(LD64(b->addr + 0x50)), resp);
+        resp->result = create_save(key_of(host(b->addr) + 8), int64_t(LD64(b->addr + 0x48)), int64_t(LD64(b->addr + 0x50)));
         break;
     }
     case 25: case 32: case 57: {                   // Delete, Extend(size, journal), ReadExtraData of a save by space and id
@@ -507,5 +544,8 @@ static void fsp_srv_command(Service *s, IpcReq *req, IpcResp *resp) {
 }  // namespace nx
 
 extern "C" {
-SERVICE("fsp-srv", fsp_srv) { nx::fsp_srv_command(s, req, resp); }
+SERVICE("fsp-srv", fsp_srv) {
+    nx::fsp_srv_command(s, req, resp);
+    if (resp->result) LOG("[fs] command %u failed: 2002-%04u\n", req->cmd, resp->result >> 9);
+}
 }
