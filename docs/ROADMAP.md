@@ -40,8 +40,9 @@ check. If it is ever reached, the program stops and names it.
 |---|---|---|
 | 1. Kernel, threads, memory calls, thread-local descriptors, one service, reports of where it stopped | `tests/runtime/run_runtime.py`: an ARM64 test program checks them from the inside | **Done**, on the test program only |
 | 2. The game's first start | `tests/game/start_game.py` on the owner's PC gives a report | **Done**: the game's own SDK runs. It stopped in `nnosInitialize`, because the kernel did not answer `GetInfo` 28 (`AliasRegionExtraSize`) |
-| 3. What the reports list: missing calls and services, the third function of `nn::init::Start`, the renderer's thread-local values | Start-up reaches `nnMain` | Under way. `GetInfo` 28 is answered. Added ahead of need: the service manager's newer message format (TIPC), asynchronous requests, a 64 GB alias region |
-| 4. `nn::ro` (loading the renderer), `longjmp`, the file system service | The start does not stop at them | They stop the program and say so |
+| 3. What the reports list: missing calls and services, the third function of `nn::init::Start`, the renderer's thread-local values | Start-up reaches `nnMain` | Under way. `GetInfo` 28 is answered. Added ahead of need: the service manager's newer message format (TIPC), asynchronous requests, a 64 GB alias region. Second start: the SDK came up completely and `main` began its 3,115 constructors, until it opened its RomFS |
+| 4. The file system service (RomFS, saves), `nn::ro` (loading the renderer) with its thread-local values | The same test program, from the inside; then the game | **Done** on the test program; not tried on the game yet |
+| 5. `longjmp` | The game does not stop at it | Stops the program and says so |
 
 Parts of the runtime: `runtime/core` and `runtime/services` are the project's own. The kernel objects, message passing and the small
 services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answer unknown commands and unknown services with

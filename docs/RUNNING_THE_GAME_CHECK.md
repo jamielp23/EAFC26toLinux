@@ -16,7 +16,8 @@ Make a folder `fc26/game` in your home folder and put three files in it, all fro
 | `sdk` | ExeFS |
 | `Engine.Render.Core2.PlatformNvn.nro` | RomFS |
 
-The rest of the ExeFS may be there too. The other RomFS files are not needed.
+The rest of the ExeFS may be there too. The check needs no other RomFS files. Starting the game (section 5) needs all of them, about 38 GB:
+put the whole RomFS in `fc26/romfs`, next to `fc26/game`, with its folders as they are. It must belong to the same version.
 
 ## 2. Container
 
@@ -66,8 +67,8 @@ After the check above has compiled everything:
 ```
 
 This starts the translated game for at most a minute. No window opens: it is expected to stop early, and the result says where.
-The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions and services, addresses, counts, and what the
-game itself prints.
+The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions, services and game files,
+addresses, counts, and what the game itself prints. Game files are only read. Saves go to `generated/game/saves`.
 
 ## Later
 

@@ -27,6 +27,7 @@ def main():
     ap.add_argument('modules', nargs='+', metavar='folder, or name=file')
     ap.add_argument('--out', help='where run_game.py put its files, if not in generated/')
     ap.add_argument('--seconds', type=int, default=60)
+    ap.add_argument('--romfs', help='the RomFS folder; without it, a folder romfs in or beside the game\'s')
     a, more = ap.parse_known_args()
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':
         sys.exit('This needs x86-64 Linux.')
@@ -38,6 +39,12 @@ def main():
         if not out or not all(os.path.isfile(p) for p in paths):
             ap.error('not a folder; name=file needs existing files and --out')
     out = os.path.abspath(out)
+    romfs = a.romfs
+    if not romfs and os.path.isdir(a.modules[0]):
+        near = [os.path.join(a.modules[0], 'romfs'), os.path.join(os.path.dirname(os.path.abspath(a.modules[0])), 'romfs')]
+        romfs = next((p for p in near if os.path.isdir(p)), None)
+    if romfs and not os.path.isdir(romfs):
+        ap.error(f'{romfs} is not a folder')
     code = [f for f in os.listdir(out) if f.endswith('.c')] if os.path.isdir(out) else []
     missing = [f for f in code if not os.path.isfile(os.path.join(out, f + '.o'))]
     if not code or missing:
@@ -48,10 +55,15 @@ def main():
     program = os.path.join(out, 'start')
     runtime_build.link([os.path.join(out, f + '.o') for f in sorted(code)] + host, program)
     run_game.say(f'3/3 Starting the game, for at most {a.seconds} seconds')
+    files = ['--saves=' + os.path.join(out, 'saves')]
+    if romfs:
+        files.append('--romfs=' + os.path.abspath(romfs))
+    else:
+        run_game.say('  No romfs folder found: the game will stop when it opens its files')
     log = os.path.join(out, 'start.log')
     with open(log, 'wb') as f:
         try:
-            r = subprocess.run([program, *PROCESS, f'--seconds={a.seconds}', *more, *map(os.path.abspath, paths)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
+            r = subprocess.run([program, *PROCESS, *files, f'--seconds={a.seconds}', *more, *map(os.path.abspath, paths)], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
                                cwd=out, timeout=a.seconds + 90)
             ended = f'ended with {r.returncode}'
         except subprocess.TimeoutExpired:

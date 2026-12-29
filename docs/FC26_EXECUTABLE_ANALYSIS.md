@@ -77,6 +77,9 @@ Of its 768 imports, 9 are not in `sdk`. All 9 are NVN function pointers, so they
 | Storage | Saves, add-on content, cache storage, temporary storage | Cache and temporary storage are not in LASRecomp |
 | Online | `nn::socket`, `nn::nifm`, `nn::account`, `nn::friends`, `nn::ec`, `nn::web`; 1,414 mentions of Blaze, EA's online service | Heavy. Must be able to say "no connection" everywhere. Kick-Off works offline on the owner's Switch |
 
+`main` announces its thread-local variables (4,360 bytes, 20 of them with initial values) to the SDK's C library with the borders of
+its sections, seen when it started. Confirmed.
+
 The process may open 49 services. 36 of those are not in LASRecomp, but permission is not use: many are never opened,
 and some, such as `vi:u` and `nvdrv`, LASRecomp replaces one level higher.
 

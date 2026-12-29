@@ -7,6 +7,7 @@ Usage: run_runtime.py [--build build/runtime]     needs clang and lld
 import argparse
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,18 +19,19 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(ROOT, 'tests', 'support'), os.path.join(ROOT, 'recompiler')]
 import generate  # noqa: E402
 import runtime_build  # noqa: E402
-from elf2nso import convert  # noqa: E402
+from elf2nso import convert, to_nro  # noqa: E402
 
 MODULES = [('main', 'guest_main'), ('sdk', 'guest_sdk'), ('plugin', 'guest_plugin')]
 
 
-def tls_option(name, elf):
+def tls_borders(elf):
+    """Compiler options that tell guest_plugin.c where its thread-local parts are."""
     at, = struct.unpack_from('<Q', elf, 32)
     size, n = struct.unpack_from('<HH', elf, 54)
     for i in range(n):
         typ, _f, _off, va, _pa, stored, whole, align = struct.unpack_from('<IIQQQQQQ', elf, at + i * size)
         if typ == 7:
-            return f'--tls={name}:{va:x}:{stored:x}:{whole:x}:{align:x}'
+            return [f'-DTDATA={va}', f'-DTDATA_END={va + stored}', f'-DTBSS={va + stored + 7 & ~7}', f'-DTBSS_END={va + whole}']
     raise ValueError('no thread-local segment')
 
 
@@ -39,19 +41,34 @@ def main():
     a = ap.parse_args()
     build = os.path.abspath(a.build)
     os.makedirs(build, exist_ok=True)
-    modules, tls = [], ''
-    for name, source in MODULES:
-        so = os.path.join(build, name + '.so')
+    modules = []
+
+    def compile_guest(so, source, options):
         subprocess.run(['clang', '--target=aarch64-linux-gnu', '-mcpu=cortex-a57', '-mno-outline-atomics', '-O2', '-fPIC', '-shared', '-ffreestanding', '-nostdlib',
                         '-fno-stack-protector', '-fvisibility=hidden', '-w', '-fuse-ld=lld', '-Wl,-z,separate-loadable-segments,-z,max-page-size=0x1000',
-                        os.path.join(HERE, source + '.c'), '-o', so], check=True)
+                        *options, os.path.join(HERE, source + '.c'), '-o', so], check=True)
         with open(so, 'rb') as f:
-            elf = f.read()
+            return f.read()
+    romfs, saves = os.path.join(build, 'romfs'), os.path.join(build, 'saves')
+    os.makedirs(os.path.join(romfs, 'some', 'folder'), exist_ok=True)
+    for name, source in MODULES:
+        so = os.path.join(build, name + '.so')
+        elf = compile_guest(so, source, [])
         if name == 'plugin':
-            tls = tls_option(name, elf)
+            borders = tls_borders(elf)
+            elf = compile_guest(so, source, borders)
+            assert tls_borders(elf) == borders, 'the thread-local parts moved'
+        nso = convert(elf)
         modules.append((name, os.path.join(build, name + '.nso')))
         with open(modules[-1][1], 'wb') as f:
-            f.write(convert(elf))
+            f.write(nso)
+        if name == 'plugin':
+            with open(os.path.join(romfs, 'some', 'plugin.nro'), 'wb') as f:
+                f.write(to_nro(nso))
+    for path, data in (('some/folder/numbers.bin', bytes((i * 7 >> 3) & 255 for i in range(100001))), ('.hidden', b'x'), ('a', b'')):
+        with open(os.path.join(romfs, path), 'wb') as f:
+            f.write(data)
+    shutil.rmtree(saves, ignore_errors=True)
     code = os.path.join(build, 'code')
     generate.generate(code, modules, 1, log=lambda s: None)
     c = [f for f in sorted(os.listdir(code)) if f.endswith('.c')]
@@ -63,12 +80,13 @@ def main():
     program = os.path.join(build, 'program')
     runtime_build.link(objects + runtime_build.build(os.path.join(build, 'host')), program)
     files = [p for _n, p in modules]
-    bad = 0
+    bad, numbers = 0, []
 
     def run(what, options, code, *patterns, times=1):
         nonlocal bad
         for i in range(times):
-            r = subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', *options, *files], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, *options, *files], capture_output=True, text=True, timeout=120)
+            numbers.extend(int(n) for n in re.findall(r'save number: (\d+)', r.stderr))
             missing = [p for p in patterns if not re.search(p, r.stderr)]
             if r.returncode != code or missing:
                 bad += 1
@@ -76,19 +94,27 @@ def main():
                 return
         print(f'ok: {what}' + (f', {times} times' if times > 1 else ''))
         return r
-    r = run('checks from the guest\'s side', [tls], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', times=20)
+    r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', times=20)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
         order = re.findall(r'\[start\] (nn::init::Start calls its function \d|initialising \w+|__nnmusl_init_dso)', r.stderr)
-        if order != ['nn::init::Start calls its function 1', 'initialising sdk', 'nn::init::Start calls its function 2', 'initialising main', '__nnmusl_init_dso']:
+        if order != ['nn::init::Start calls its function 1', 'initialising sdk', 'nn::init::Start calls its function 2', 'initialising main', '__nnmusl_init_dso', 'initialising plugin']:
             bad += 1
             print('FAILED: order of the start-up', order)
-    run('thread-local variables without their description', [], 3, r'\[end\] thread-local variable of plugin used')
-    run('a function the runtime lacks', [tls, '--test=1'], 3, r'\[end\] the game needs nvnBootstrapLoader', r'called from main\+0x\w+ \(nnMain')
-    run('a memory fault', [tls, '--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
-    run('a program that hangs', [tls, '--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
-    run('a service the runtime lacks', [tls, '--test=4'], 3, r'\[end\] the game opens its files \(fsp-srv command 200\)')
-    run('a program that gives up', [tls, '--test=5'], 3, r'\[end\] the program gave up \(svcBreak, reason 0, error 2001-0103 \(0xce01\)\) in sdk\+0x\w+ \(svc_break\+0x\w+\), called from main\+0x\w+ \(nnMain', r'\[last\] thread \d+ system call 0x26\(0, ')
+    if numbers != list(range(20)):
+        bad += 1
+        print('FAILED: saves did not last from run to run, or kept what was not committed:', numbers)
+    # The program ends in the middle of a commit: what was being committed must be there the next time.
+    cache = os.path.join(saves, 'cache-3')
+    shutil.rmtree(os.path.join(cache, '0'))
+    os.makedirs(os.path.join(cache, '_', 'half'))
+    run('a save after an interrupted commit', [], 0, r'save number: 999\n', r'guest failures: 0\n')
+    run('thread-local variables without their description', ['--test=6'], 3, r'\[end\] thread-local variable of plugin used')
+    run('a function the runtime lacks', ['--test=1'], 3, r'\[end\] the game needs nvnBootstrapLoader', r'called from main\+0x\w+ \(nnMain')
+    run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
+    run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
+    run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999')
+    run('a program that gives up', ['--test=5'], 3, r'\[end\] the program gave up \(svcBreak, reason 0, error 2001-0103 \(0xce01\)\) in sdk\+0x\w+ \(svc_break\+0x\w+\), called from main\+0x\w+ \(nnMain', r'\[last\] thread \d+ system call 0x26\(0, ')
     r = subprocess.run([program, files[1], files[0], files[2]], capture_output=True, text=True)
     if r.returncode != 2 or 'cannot start: main: build' not in r.stderr:
         bad += 1

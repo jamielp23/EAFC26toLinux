@@ -30,10 +30,12 @@ add_test(NAME runtime COMMAND ${Python3_EXECUTABLE} tests/runtime/run_runtime.py
 set(stand_in main=${CMAKE_BINARY_DIR}/runtime_test/main.nso sdk=${CMAKE_BINARY_DIR}/runtime_test/sdk.nso
     plugin=${CMAKE_BINARY_DIR}/runtime_test/plugin.nso --out ${CMAKE_BINARY_DIR}/start_check)
 add_test(NAME start_check_code COMMAND ${Python3_EXECUTABLE} tests/game/run_game.py ${stand_in} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-add_test(NAME start_check COMMAND ${Python3_EXECUTABLE} tests/game/start_game.py ${stand_in} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME start_check COMMAND ${Python3_EXECUTABLE} tests/game/start_game.py ${stand_in}
+         --romfs ${CMAKE_BINARY_DIR}/runtime_test/romfs --title=0x1234 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 set_tests_properties(runtime PROPERTIES FIXTURES_SETUP stand_in)
 set_tests_properties(start_check_code PROPERTIES FIXTURES_REQUIRED stand_in FIXTURES_SETUP stand_in_code)
 set_tests_properties(start_check PROPERTIES FIXTURES_REQUIRED "stand_in;stand_in_code"
-                     PASS_REGULAR_EXPRESSION "thread-local variable of plugin used, but its initial values were not announced")
+                     PASS_REGULAR_EXPRESSION "the program ended itself")
+set_tests_properties(start_check PROPERTIES FAIL_REGULAR_EXPRESSION "FAILED")
 set_tests_properties(two_modules PROPERTIES FIXTURES_SETUP test_modules)
 set_tests_properties(game_check PROPERTIES FIXTURES_REQUIRED test_modules PASS_REGULAR_EXPRESSION "[1-9][0-9]* runs equal, 0 functions differ")

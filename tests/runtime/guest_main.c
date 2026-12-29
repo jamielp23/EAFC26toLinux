@@ -13,6 +13,7 @@ extern void set_tpidr(u64);
 extern void __nnmusl_init_dso(u64, u64);
 extern volatile int sdk_ready;
 
+static u32 session;
 static int checks, failures, started;
 __attribute__((constructor)) static void ctor(void) { __nnmusl_init_dso(1, 2); started = sdk_ready; }
 
@@ -150,7 +151,6 @@ static void threads(void) {
 }
 
 // sm: -> set -> GetLanguageCode, by hand-written messages
-static u32 session;
 static void service(void) {
     u64 o[2];
     CHECK(!svc_connect(0, (u64)"sm:", 0, 0, 0, 0, o));
@@ -188,12 +188,137 @@ static void tiny_service(void) {
     CHECK(!svc_request(manager, 0, 0, 0, 0, 0, 0));
 }
 
+// ---- files
+typedef struct { const void *x, *a; void *b; u64 nx, na, nb; } Buffers;
+static u64 out_data[16];
+static u32 out_handle;
+static void address(u32 *w, u64 a, u64 n) { w[0] = n, w[1] = (u32)a, w[2] = (a >> 32 & 15) << 28 | (a >> 36 & 7) << 2; }
+static u32 call(u32 handle, u32 command, const void *in, int size, Buffers b) {
+    u32 *m = (u32 *)thread_region();
+    for (int i = 0; i < 64; i++) m[i] = 0;
+    m[0] = 4 | (b.nx ? 1u << 16 : 0) | (b.na ? 1u << 20 : 0) | (b.nb ? 1u << 24 : 0), m[1] = 8 + (size + 3) / 4 + 4;
+    int n = 2;
+    if (b.nx) m[n] = b.nx << 16 | ((u64)b.x >> 32 & 15) << 12 | ((u64)b.x >> 36 & 7) << 6, m[n + 1] = (u32)(u64)b.x, n += 2;
+    if (b.na) address(m + n, (u64)b.a, b.na), n += 3;
+    if (b.nb) address(m + n, (u64)b.b, b.nb), n += 3;
+    n = (n + 3) & ~3;
+    m[n] = 0x49434653, m[n + 2] = command;
+    for (int i = 0; i < size; i++) ((char *)&m[n + 4])[i] = ((const char *)in)[i];
+    if (svc_request(handle, 0, 0, 0, 0, 0, 0)) return ~0u;
+    out_handle = m[1] >> 31 ? m[3] : 0;
+    n = m[1] >> 31 ? 4 : 4;
+    for (int i = 0; i < 16; i++) out_data[i] = ((u64 *)&m[n + 4])[i];
+    return m[n + 2];
+}
+#define NONE (Buffers){0}
+#define PATH(p) (Buffers){.x = p, .nx = sizeof(p)}
+static u32 file_service(void) {
+    u32 *m = (u32 *)thread_region();
+    for (int i = 0; i < 64; i++) m[i] = 0;
+    m[0] = 17, m[1] = 2;
+    for (int i = 0; i < 8; i++) ((char *)&m[2])[i] = "fsp-srv"[i];
+    CHECK(!svc_request(session, 0, 0, 0, 0, 0, 0));
+    return m[3];
+}
+
+static u32 rom;
+static u32 rom_read(void *to, u64 at, u64 n) { return call(rom, 0, (u64[]){at, n}, 16, (Buffers){.b = to, .nb = n}); }
+static u64 rom_table[10];
+static u8 rom_names[0x1000];
+// Where a file's data is, by looking through the image's file table
+static u64 rom_find(const char *name, u64 *size) {
+    for (u64 o = 0; o + 0x20 <= rom_table[8];) {
+        const u32 length = *(u32 *)&rom_names[o + 0x1C];
+        u32 k = 0;
+        while (k < length && rom_names[o + 0x20 + k] == name[k]) k++;
+        if (k == length && !name[k]) return *size = *(u64 *)&rom_names[o + 16], rom_table[9] + *(u64 *)&rom_names[o + 8];
+        o += 0x20 + ((length + 3) & ~3u);
+    }
+    return 0;
+}
+static u8 module[0x20000] __attribute__((aligned(0x1000)));
+typedef struct { u64 v[64]; } Module;
+extern u32 ro_size(u64 *, const void *) __asm__("_ZN2nn2ro13GetBufferSizeEPmPKv");
+extern u32 ro_load(Module *, const void *, void *, u64, int) __asm__("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi");
+extern u32 ro_symbol(u64 *, const Module *, const char *) __asm__("_ZN2nn2ro18LookupModuleSymbolEPmPKNS0_6ModuleEPKc");
+
+static void game_files(void) {
+    const u32 fs = file_service();
+    CHECK(!call(fs, 200, 0, 0, NONE));
+    rom = out_handle;
+    CHECK(!call(rom, 4, 0, 0, NONE));
+    const u64 whole = out_data[0];
+    CHECK(!rom_read(rom_table, 0, sizeof rom_table) && rom_table[0] == 0x50 && rom_table[7] + rom_table[8] == whole && rom_table[8] <= sizeof rom_names);
+    CHECK(!rom_read(rom_names, rom_table[7], rom_table[8]));
+    CHECK(rom_read(module, whole - 4, 8) == (2 | 3005 << 9));  // past the end
+    u64 size, at = rom_find("numbers.bin", &size);
+    CHECK(at && size == 100001 && !rom_find(".hidden", &size));
+    static u8 part[70000];
+    CHECK(!rom_read(part, at + 31234, size - 31234));
+    int same = 1;
+    for (u64 i = 0; i < size - 31234; i++) same &= part[i] == (u8)((i + 31234) * 7 >> 3);
+    CHECK(same);
+    at = rom_find("plugin.nro", &size);
+    CHECK(at && size <= sizeof module && !rom_read(module, at, size));
+    u64 bss, f = 0;
+    static Module handle;
+    CHECK(!ro_size(&bss, module) && bss >= 0x1000 && !ro_load(&handle, module, 0, 0, 1));
+    CHECK(!ro_symbol(&f, &handle, "plugin_ready") && ((int (*)(void))f)() == 1 && ro_symbol(&f, &handle, "nothing"));
+}
+
+static void saves(void) {
+    const u32 fs = file_service();
+    struct { u64 space, attribute[8], filter_end; } where = {1};
+    ((u8 *)where.attribute)[0x20] = 5;  // a cache storage: made by the game itself
+    ((u8 *)where.attribute)[0x22] = 3;
+    if (call(fs, 51, &where, 0x48, NONE)) {
+        CHECK(call(fs, 51, &where, 0x48, NONE) == (2 | 1002 << 9));
+        u64 create[18] = {0};
+        for (int i = 0; i < 8; i++) create[i] = where.attribute[i];
+        create[8] = 0x100000, create[9] = 0x80000;
+        CHECK(!call(fs, 22, create, sizeof create, NONE) && call(fs, 22, create, sizeof create, NONE) == (2 | 2 << 9));
+        CHECK(!call(fs, 51, &where, 0x48, NONE));
+    }
+    const u32 mount = out_handle;
+    static u64 list[12 * 4];
+    CHECK(!call(fs, 62, 0, 0, NONE));
+    CHECK(!call(out_handle, 0, 0, 0, (Buffers){.b = list, .nb = sizeof list}) && out_data[0] == 1 && list[6] == 0x100000 && (list[7] & 0xFFFF) == 3);
+    CHECK(!call(fs, 34, (u32[]){3}, 4, NONE) && out_data[0] == 0x100000 && out_data[1] == 0x80000);
+    u64 number = 0;
+    CHECK(call(mount, 8, (u32[]){1}, 4, PATH("/../../out")) == (2 | 6002 << 9));
+    u32 r = call(mount, 8, (u32[]){7}, 4, PATH("/number"));
+    if (r) {
+        CHECK(!call(mount, 2, 0, 0, PATH("/folder")) && call(mount, 2, 0, 0, PATH("/folder")) == (2 | 2 << 9));
+        CHECK(r == (2 | 1 << 9) && !call(mount, 0, (u64[]){0, 8}, 16, PATH("/number")) && !call(mount, 8, (u32[]){7}, 4, PATH("/number")));
+    }
+    u32 file = out_handle;
+    CHECK(!call(file, 0, (u64[]){0, 0, 8}, 24, (Buffers){.b = &number, .nb = 8}) && out_data[0] == 8);
+    print("save number: ", number);
+    number++;
+    CHECK(!call(file, 1, (u64[]){0, 0, 8}, 24, (Buffers){.a = &number, .na = 8}));
+    CHECK(!call(mount, 10, 0, 0, NONE));
+    number = 999;  // never committed
+    CHECK(!call(file, 1, (u64[]){0, 0, 8}, 24, (Buffers){.a = &number, .na = 8}));
+    CHECK(!call(mount, 8, (u32[]){3}, 4, PATH("/number")));  // without the right to make it longer
+    CHECK(call(out_handle, 1, (u64[]){0, 4, 8}, 24, (Buffers){.a = &number, .na = 8}) == (2 | 6201 << 9));
+    static u64 entries[0x310 / 8 * 3];
+    CHECK(!call(mount, 9, (u32[]){3}, 4, PATH("/")));
+    CHECK(!call(out_handle, 0, 0, 0, (Buffers){.b = entries, .nb = sizeof entries}) && out_data[0] == 2);
+    CHECK(((char *)entries)[0] == 'f' && !((char *)entries)[0x304] && ((char *)entries)[0x310] == 'n' && ((char *)entries)[0x310 + 0x304] == 1 && entries[(0x310 + 0x308) / 8] == 8);
+    CHECK(!call(mount, 11, 0, 0, PATH("/")) && out_data[0] == 0x100000 - 0x4000);
+}
+
 extern u64 nvnBootstrapLoader(u64);
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
     u64 o[2];
     CHECK(started == 107);  // the SDK's constructor before ours
+    if (test == 6) use_tls(0);
     memory();
+    svc_connect(0, (u64)"sm:", 0, 0, 0, 0, o);
+    session = (u32)o[0];
+    game_files();
+    saves();
     threads();
     service();
     tiny_service();
@@ -218,7 +343,7 @@ EXPORT void nnMain(u64 test) {
         CHECK(!svc_request(session, 0, 0, 0, 0, 0, 0));
         const u32 files = m[3];
         for (int i = 0; i < 64; i++) m[i] = 0;
-        m[0] = 4, m[1] = 12, m[4] = 0x49434653, m[6] = 200;
+        m[0] = 4, m[1] = 12, m[4] = 0x49434653, m[6] = 9999;
         svc_request(files, 0, 0, 0, 0, 0, 0);
     }
 }

@@ -7,8 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
-       'services/filesystem.cpp']
-THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')]
+       'services/filesystem.cpp', 'services/saves.cpp',
+       'services/modules.cpp', 'services/additions.cpp']
+THEIRS = ['kernel.c', 'ipc.c', 'romfs_build.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')]
 INCLUDE = [os.path.join(ROOT, 'runtime', d) for d in ('include', 'loader', 'core')] + [LAS]
 
 
@@ -21,6 +22,9 @@ def build(folder):
         jobs.append(['clang++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-c', os.path.join(ROOT, 'runtime', f)])
     for f in THEIRS:  # (its system call entry gets another name: core/dispatch.cpp has ours in front of it)
         jobs.append(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O2', '-w', '-Drt_svc=las_svc', '-c', os.path.join(LAS, f)])
+    for j in jobs:
+        if j[-1].endswith('am.c'):  # (services/additions.cpp completes some of its answers)
+            j.insert(1, '-Dservice_new=nx_service_new')
     objects = [os.path.join(folder, os.path.basename(j[-1]) + '.o') for j in jobs]
 
     def one(i):

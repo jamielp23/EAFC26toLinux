@@ -44,6 +44,12 @@ void tls_link(const LinkReport &report);
 struct TlsImage { uint64_t init = 0, init_size = 0, size = 0, align = 1; };
 void tls_image(std::string_view module, TlsImage image);
 
+// ---- start.cpp
+void run_initialisers(Cpu *c, const Module &m);
+
+// ---- services/modules.cpp
+uint64_t module_function(std::string_view name);  // the host's version of an nn::ro function, or 0
+
 extern Loader g_loader;
 
 }  // namespace nx
