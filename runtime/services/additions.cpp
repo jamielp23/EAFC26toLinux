@@ -8,6 +8,7 @@
 extern "C" {
 #include "ipc.h"
 Service *nx_service_new(const char *name, ServiceHandler h, void *state);
+KSharedMem *nx_time_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle);
 }
 
 namespace {
@@ -96,4 +97,18 @@ Service *nx_service_new(const char *name, ServiceHandler h, void *state) {
     if (!std::strcmp(name, "IApplicationFunctions")) g_application_functions = h, h = application_functions;
     if (!std::strcmp(name, "ICommonStateGetter")) g_common_state = h, h = common_state;
     return service_new(name, h, state);
+}
+
+// time.c fills the clock's shared memory as older SDKs read it. SDK 19 takes the steady clock from another part, at 0xD0: a counter, and from
+// 0xD8 on two copies of {offset, scale, shift, lowest and highest correction, the clock's id}, 0x38 bytes each. The time is the
+// processor's counter plus a correction between those two. Here the steady clock is that counter, so all that is missing is the
+// id; without it the SDK says that the clocks cannot be compared, and the game asks again for ever.
+static void (*g_time_mapped)(KSharedMem *);
+KSharedMem *nx_time_memory(uint64_t size, void (*on_map)(KSharedMem *), uint32_t *handle) {
+    g_time_mapped = on_map;
+    return kernel_create_shared_memory(size, [](KSharedMem *s) {
+        g_time_mapped(s);
+        auto *m = reinterpret_cast<uint8_t *>(s->guest_addr);
+        for (uint32_t copy : {0xD8, 0xD8 + 0x38}) std::memcpy(m + copy + 0x28, m + 0x10, 16);
+    }, handle);
 }

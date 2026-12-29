@@ -1,7 +1,9 @@
 // Starts the translated game: loads its modules, builds the process, and runs the SDK's entry point (nn::init::Start), as the
 // console's rtld does. Says on stderr what happens; the program ends at the first thing the runtime does not have.
+#include <signal.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -120,6 +122,17 @@ int run(int argc, char **argv) {
         }
     }
     rt_fatal_msg("still running after %d seconds\n", seconds);
+    // Where the main thread is, three times: a loop without system calls leaves no other trace.
+    static std::atomic<int> shown;
+    struct sigaction look = {};
+    look.sa_handler = [](int) { plat_print_backtrace(), shown++; };
+    sigaction(SIGUSR1, &look, nullptr);
+    for (int i = 0; i < 3; i++) {
+        LOG("[fatal] main thread, look %d:\n", i + 1);
+        pthread_kill(t->host, SIGUSR1);
+        for (int k = 0; k < 200 && shown <= i; k++) usleep(10000);
+        usleep(20000);
+    }
     stop(4);
 }
 }  // namespace

@@ -25,6 +25,8 @@ def build(folder):
     for j in jobs:
         if j[-1].endswith('am.c'):  # (services/additions.cpp completes some of its answers)
             j.insert(1, '-Dservice_new=nx_service_new')
+        if j[-1].endswith('time.c'):
+            j.insert(1, '-Dkernel_create_shared_memory=nx_time_memory')
     objects = [os.path.join(folder, os.path.basename(j[-1]) + '.o') for j in jobs]
 
     def one(i):

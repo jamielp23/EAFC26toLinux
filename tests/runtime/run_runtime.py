@@ -113,6 +113,7 @@ def main():
     run('a function the runtime lacks', ['--test=1'], 3, r'\[end\] the game needs nvnBootstrapLoader', r'called from main\+0x\w+ \(nnMain')
     run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
+    run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[end\] still running after 2 seconds')
     run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999', r'message to fsp-srv: command 9999 -> no answer\n',
         r'message to fsp-srv: command 62 -> ok\n', r'message to fsp-srv: command 34 -> 2002-1002\n',
         r'message to nifm:u: command 5 -> ok\n', r'message to IGeneralService: command 15 -> 2110-1111\n')

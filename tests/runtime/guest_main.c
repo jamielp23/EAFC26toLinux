@@ -229,6 +229,19 @@ static void shared_memory(void) {
     const u32 h = out_handle;
     const u64 lo = info(12), hi = lo + info(13), heap = info(4), heap_end = heap + info(5), page = 0x1000, used = info(7);
     CHECK(query(lo + 0x80000000).type == 0x10 && query(lo + 0x92000000).type == 0x10);  // the runtime's own (HLE_OFF, HLE_HEAP_OFF in rt.h)
+    // The clock as SDK 19 reads it: the processor's counter plus a correction, if the clock's id is the same everywhere.
+    u64 clock = lo;
+    while (query(clock).type || (clock >= heap && clock < heap_end)) clock = query(clock).addr + query(clock).size;
+    CHECK(!svc_map_shared(h, clock, page, 1, 0, 0, 0));
+    const u64 *m = (const u64 *)clock, *adjust = m + 0xD8 / 8 + (*(u32 *)(clock + 0xD0) & 1) * 7, *system = m + 0x40 / 8;
+    CHECK(m[2] && m[2] == adjust[5] && m[3] == adjust[6] && m[2] == system[2] && m[3] == system[3]);
+    CHECK(!adjust[1] && adjust[3] == adjust[4]);
+    u64 ticks;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+    const u64 now = ticks / 19200000 + adjust[3] / 1000000000 + system[0];
+    CHECK(!call(get_service("time:u"), 0, 0, 0, NONE) && !call(out_handle, 0, 0, 0, NONE));
+    CHECK(out_data[0] - now + 1 <= 3 && now > 1700000000);
+    CHECK(!svc_unmap_shared(h, clock, page, 0, 0, 0, 0));
     int gaps = 0, taken = 0;
     for (u64 at = lo; at < hi;) {
         const Info i = query(at);
@@ -443,6 +456,7 @@ EXPORT void nnMain(u64 test) {
         u32 r = (u32)o[1];
         svc_wait(0, (u64)&r, 1, -1ull, 0, 0, 0);
     }
+    if (test == 7) for (volatile u64 i = 0;;) i++;
     if (test == 5) {
         u32 result = 0xCE01;
         svc_break(0, (u64)&result, 4, 0, 0, 0, 0);
