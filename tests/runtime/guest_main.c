@@ -448,6 +448,9 @@ static void controller(void) {
     CHECK(!call(hid, 106, (u64[]){0, 0, 0}, 24, NONE) && out_handle);
     const u32 changed = out_handle;
     CHECK(!svc_wait(0, (u64)&changed, 1, 0, 0, 0, 0));
+    CHECK(!call(hid, 203, 0, 0, NONE) && out_handle && !call(out_handle, 0, (u32[]){0x10003}, 4, NONE));  // vibration: the right side
+    CHECK(!call(hid, 200, (u32[]){0x10003}, 4, NONE) && out_data[0] == (1 | 2ull << 32) && !call(hid, 200, (u32[]){3}, 4, NONE) && out_data[0] == (1 | 1ull << 32));
+    CHECK(!call(hid, 211, (u64[]){0x10003, 0}, 16, NONE) && (u8)out_data[0] == 1 && !call(hid, 211, (u64[]){0x10103, 0}, 16, NONE) && !(u8)out_data[0]);
     CHECK(!call(hid, 0, (u64[]){0}, 8, NONE) && !call(out_handle, 0, 0, 0, NONE));
     const u32 h = out_handle;
     const u64 lo = info(12), heap = info(4), heap_end = heap + info(5), size = 0x40000;

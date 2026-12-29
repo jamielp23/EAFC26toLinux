@@ -68,6 +68,8 @@ Milestone 6: find out what the loading screen waits for.
 - Confirmed: the threads that load files had nothing to do for the last 172 of 180 seconds, so the game is not loading. It waits.
 - Confirmed: until now the game had no controller, which a console always has. There is one now (`runtime/services/controller.cpp`), with buttons
   pressed at given times (`--press`).
+- Confirmed: with a controller the game goes another way at the start. It set up vibration, and crashed (twenty-second start) because `hid`
+  command 203 answered without the object it should return. It does now.
 - Unknown: whether that is what it waits for. The report therefore also shows a line for every ten seconds, how often each command of each
   service was used and when last, and which functions each thread is in at the end, with the short texts that those functions use.
 

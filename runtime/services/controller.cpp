@@ -71,6 +71,12 @@ void fill() {
     }
 }
 
+// Vibration: the game can set it up and use it; nothing shakes yet. A handle's bytes: kind of controller, whose, which side.
+void vibration_devices(Service *, IpcReq *req, IpcResp *) {
+    if (req->cmd) FATAL("the game uses IActiveVibrationDeviceList command %u\n", req->cmd);  // (0: ActivateVibrationDevice)
+}
+bool shakes(uint32_t handle) { return (handle >> 8 & 0xFF) == 0 && (handle >> 16 & 0xFF) < 2 && g_styles & kProController; }
+
 void tell() {
     std::lock_guard l(g_lock);
     pthread_mutex_lock(&g_klock);
@@ -122,6 +128,13 @@ SERVICE("hid", hid) {
         break;
     }
     case 108: out(resp, 0, uint64_t(in<uint32_t>(req, 0) ? 0 : 1)); break;  // GetPlayerLedPattern: the first light
+    case 200: {  // GetVibrationDeviceInfo: its kind (1: the console's usual one), its place (1 left, 2 right)
+        const uint32_t side = in<uint32_t>(req, 0) >> 16 & 0xFF;
+        out(resp, 0, uint32_t(1)), out(resp, 4, side < 2 ? side + 1 : 0);
+        break;
+    }
+    case 203: ipc_return_object(resp, service_new("IActiveVibrationDeviceList", vibration_devices, nullptr)); break;  // CreateActiveVibrationDeviceList
+    case 211: out(resp, 0, uint8_t(shakes(in<uint32_t>(req, 0)))); break;  // IsVibrationDeviceMounted
     default: nx_hid_rest(s, req, resp);
     }
 }
