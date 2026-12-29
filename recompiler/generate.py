@@ -69,7 +69,7 @@ class Module(gen.Module):
         self.lo, self.hi = base + off, base + off + (size & ~3)
         self.words = n.words()
         self.lifter = Lifter(base, 'c')
-        self.cache, self.stats, self.found_stats, self.tables = {}, Counter(), Counter(), {}
+        self.cache, self.stats, self.found_stats, self.tables, self.fallbacks = {}, Counter(), Counter(), {}, []
         self.code = jump_tables.Code(self.words, self.lo, self.data)
 
     def data(self, a, size):
@@ -166,6 +166,10 @@ class Module(gen.Module):
         labels = {x for x in labels if entry <= x < end}  # (a table's other targets are functions: the dispatcher finds them)
         tables.update({a: [x for x in t if entry <= x < end] for a, t in tables.items() if t != 'all'})
         lines = self.emit_function(entry, end, labels, tables, {})
+        if 'all' in tables.values():
+            # Every instruction is a label here, all reachable from one switch. Optimising that takes clang minutes and gigabytes.
+            lines[0] = '__attribute__((optnone, noinline)) ' + lines[0]
+            self.fallbacks.append(entry)
         if isinstance(tables, Resolved):
             lines = [x.replace('goto L_dispatch;', '__attribute__((musttail)) return rt_dispatch(c);') for x in lines]
         return lines, self._refs
@@ -199,6 +203,7 @@ def _file(task):
     m, order, folder = _job
     m.cache.clear()
     m.stats.clear()
+    m.fallbacks.clear()
     body, refs = [], set()
     for i in range(first, last):
         lines, r = m.render(order[i], order[i + 1] if i + 1 < len(order) else m.hi)
@@ -207,7 +212,7 @@ def _file(task):
     head = ['#include "cpu.h"', '#include "simd.h"', '#include "cpu_extra.h"'] + [f'void {gen.fname(r)}(Cpu *c);' for r in sorted(refs)]
     gen.write_if_changed(os.path.join(folder, f'{m.name}_{k:04d}.c'), '\n'.join(head + body) + '\n')
     m.stats.pop('br_dispatch', None), m.stats.pop('jumptables', None)
-    return dict(m.stats)
+    return dict(m.stats), list(m.fallbacks)
 
 
 def table(m, order, folder):
@@ -226,22 +231,25 @@ def generate(folder, modules, jobs, base=BASE, log=print):
         m = Module(name, path, base)
         order = m.functions()
         tasks = list(enumerate(cut(order, m.hi)))
-        stats = Counter(m.found_stats)
+        stats, fallbacks = Counter(m.found_stats), []
         _job = (m, order, folder)
         fork = sys.platform.startswith('linux')
         if jobs > 1 and len(tasks) > 1:
             with multiprocessing.get_context('fork' if fork else 'spawn').Pool(min(jobs, len(tasks)), _start,
                                                                               (name, path, base, order, m.tables, folder)) as pool:
-                for s in pool.imap_unordered(_file, tasks, 4):
+                for s, f in pool.imap_unordered(_file, tasks, 4):
                     stats.update(s)
+                    fallbacks += f
         else:
             for t in tasks:
-                stats.update(_file(t))
+                s, f = _file(t)
+                stats.update(s)
+                fallbacks += f
         table(m, order, folder)
         made |= {f'{name}_{k:04d}.c' for k, _r in tasks} | {f'{name}_table.c'}
         size = m.nso.size + 0xFFF & ~0xFFF
         out.append({'name': name, 'build_id': m.nso.build_id, 'base': base, 'size': size, 'functions': len(order),
-                    'files': len(tasks), 'stats': dict(stats)})
+                    'files': len(tasks), 'stats': dict(stats), 'slow_functions': [hex(a) for a in sorted(fallbacks)]})
         log(f"{name}: at {base:#x}, {len(order)} functions, {len(tasks)} files, {dict(stats)}, {time.time() - t0:.0f} s")
         base = (base + size + 2 * ALIGN - 1) & ~(ALIGN - 1)  # (at least one unmapped page between modules)
         _job = None

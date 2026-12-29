@@ -90,6 +90,11 @@ class JumpTables(unittest.TestCase):
             self.assertEqual([x for x in range(32) if jump_tables.writes(w, x)] if w != 0xA8C17BFD else
                              [x for x in range(31) if jump_tables.writes(w, x)], r, hex(w))
 
+    def test_target_calculated_without_a_table(self):
+        w = [adr(9, LO, LO + 16), 0x927E0400, 0x8B000129, 0xD61F0120, NOP, RET]  # adr x9; and x0, x0, #0xc; add x9, x9, x0; br x9
+        t = jump_tables.resolve(jump_tables.Code(w, LO, lambda a, n: None), LO + 12, LO, LO + 24)
+        self.assertEqual((t.targets, t.base), (None, LO + 16))
+
     def test_other_indirect_branches(self):
         w = [0xF9400008, 0xD61F0100, RET, NOP]  # ldr x8, [x0]; br x8
         self.assertIsNone(jump_tables.resolve(jump_tables.Code(w, LO, lambda a, n: None), LO + 4, LO, LO + 16))

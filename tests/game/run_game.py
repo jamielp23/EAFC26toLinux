@@ -88,8 +88,23 @@ def check_machine(out, bytes_in):
 
 # ---- compiling
 
-def compile_all(folder, jobs, extra):
-    """Compiles what is out of date. Returns (objects, seconds of processor time or None, failures)."""
+def reason(r):
+    lines = [x for x in r.stderr.splitlines() if 'error' in x or 'signal' in x.lower() or 'killed' in x.lower() or 'Assertion' in x]
+    end = f'stopped by signal {-r.returncode}' if r.returncode < 0 else f'ended with {r.returncode}'
+    return end + ''.join('; ' + re.sub(r'\S*/', '', x)[:200] for x in lines[:4])
+
+
+def stand_in(c, inc):
+    with open(c) as f:
+        names = re.findall(r'^.*\bvoid (f_([0-9a-f]+))\(Cpu \*c\) \{', f.read(), re.M)
+    text = '#include "cpu.h"\n' + ''.join(f'void {n}(Cpu *c) {{ rt_udf(c, 0x{a}ull); }}\n' for n, a in names)
+    subprocess.run(['clang', '-x', 'c', *CFLAGS, *inc, '-c', '-', '-o', c + '.stand-in.o'], input=text, text=True, check=True)
+    return c + '.stand-in.o'
+
+
+def compile_all(folder, jobs, names, extra):
+    """Compiles what is out of date. A file that does not compile is replaced by one whose functions stop the program when they
+    are called, so that all others can still be checked. Returns (objects, number compiled, processor seconds, failures)."""
     # Another compiler or other flags: everything is out of date.
     stamp = os.path.join(folder, 'compiler.txt')
     now = subprocess.run(['clang', '--version'], capture_output=True, text=True).stdout.split('\n')[0] + ' ' + ' '.join(CFLAGS)
@@ -100,7 +115,7 @@ def compile_all(folder, jobs, extra):
         same = False
     headers = [os.path.join(d, f) for d in (INCLUDE[0], INCLUDE[2]) for f in os.listdir(d) if f.endswith('.h')]
     newest = max(os.path.getmtime(h) for h in headers)
-    inc = [x for d in INCLUDE for x in ('-I', d)]
+    inc = [x for d in INCLUDE for x in ('-I', d)] + ['-fno-caret-diagnostics']  # (messages without the code they are about)
     todo, objects = [], []
     for c in [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith('.c')] + extra:
         o = os.path.join(folder, os.path.basename(c)) + '.o'
@@ -115,7 +130,7 @@ def compile_all(folder, jobs, extra):
         with open(stamp, 'w') as f:
             f.write(now)
     todo.sort(reverse=True)  # the big ones first, so that none is left over at the end
-    total, done, failed, t0, shown = sum(t[0] for t in todo), 0, [], time.time(), 0
+    total, done, failed, again, t0, shown = sum(t[0] for t in todo), 0, {}, [], time.time(), 0
 
     def one(job):
         size, cmd, o = job
@@ -129,15 +144,26 @@ def compile_all(folder, jobs, extra):
             size, o, r = f.result()
             done += size
             if r.returncode:
-                failed.append(os.path.basename(o)[:-2])
-                say(f'  {failed[-1]} did not compile (ended with {r.returncode}): {r.stderr[:400]}')
-                if len(failed) >= 10:
+                again.append((size, next(t[1] for t in todo if t[2] == o), o))
+                say(f'  {os.path.basename(o)[:-2]} failed, to be tried again at the end: {reason(r)}')
+                if len(again) >= 30 and len(again) == i:  # nothing works: something is wrong with the machine, not with a file
                     pool.shutdown(cancel_futures=True)
-                    break
+                    sys.exit('No file compiles: ' + reason(r))
             t = time.time() - t0
             if t - shown > 15:
                 shown = t
                 say(f'  {i} of {len(todo)} files, {done / total:.0%}, {t / 60:.0f} min so far, about {t * (total - done) / done / 60:.0f} min left')
+    if again:
+        say(f'  trying {len(again)} files again, one at a time (they may have run out of memory)')
+    for job in again:
+        _size, o, r = one(job)
+        if r.returncode:
+            name = os.path.basename(o)[:-2]
+            failed[name] = reason(r)
+            say(f'  {name} does not compile: {failed[name]}')
+            if not name.startswith(tuple(f'{m}_' for m in names)) or name.endswith('_table.c'):
+                sys.exit('The program cannot do without that file.')
+            objects[objects.index(o)] = stand_in(o[:-2], inc)
     after = os.times()
     return objects, len(todo), round(after.children_user + after.children_system - before.children_user - before.children_system), failed
 
@@ -384,13 +410,14 @@ def main():
     report['translate_seconds'] = round(time.time() - t)
     save()
 
+    report['memory_gb_available'] = round(memory_gb(), 1)
     say(f'2/4 Compiling, {jobs} files at once. If you stop it, the same command goes on from there.')
     t = time.time()
-    objects, compiled, cpu, failed = compile_all(out, jobs, [os.path.join(HERE, 'compare.cpp'), os.path.join(ROOT, 'runtime', 'loader', 'module_loader.cpp')])
+    objects, compiled, cpu, failed = compile_all(out, jobs, [m[0] for m in modules], [os.path.join(HERE, 'compare.cpp'), os.path.join(ROOT, 'runtime', 'loader', 'module_loader.cpp')])
     report['compile'] = {'files': compiled, 'seconds': round(time.time() - t), 'processor_seconds': cpu, 'failed': failed}
     save()
     if failed:
-        sys.exit('Some files did not compile. Please send report.json and the messages above.')
+        say(f'  {len(failed)} files do not compile; going on without them')
     host = os.path.join(out, 'compare')
     with open(host + '.rsp', 'w') as f:
         f.write('\n'.join(f'"{o}"' for o in objects))

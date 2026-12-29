@@ -23,7 +23,7 @@ from elf2nso import convert, to_nro  # noqa: E402
 from nso_image import open_module  # noqa: E402
 
 HOST_MIX, STACK = 0x6FFF000000, 0x6FE0000000
-JOBS = [(k, s, n) for k, n in (('t_cross', 400), ('t_pointers', 2000), ('t_pair', 600), ('t_threaded', 5000), ('t_started', 1), ('t_odd_return', 3))
+JOBS = [(k, s, n) for k, n in (('t_cross', 400), ('t_pointers', 2000), ('t_pair', 600), ('t_threaded', 5000), ('t_started', 1), ('t_odd_return', 3), ('t_odd_jump', 40))
         for s in (1, 7, 123456789, 0xFFFFFFFF)]
 
 
@@ -98,7 +98,7 @@ def main():
     layout = generate.generate(p('gen'), list(zip(files, paths)), 2)
     if sum(m['stats'].get('unsupported', 0) for m in layout):
         sys.exit('instructions were not translated')
-    if not layout[1]['stats'].get('tables_exact') or any(m['stats'].get('br_all_labels') for m in layout):
+    if not layout[1]['stats'].get('tables_exact') or [m['stats'].get('br_all_labels', 0) for m in layout] != [1, 0]:
         sys.exit(f"jump tables were not resolved: {[m['stats'] for m in layout]}")
 
     sources = [p('gen', x) for x in sorted(os.listdir(p('gen'))) if x.endswith('.c')]

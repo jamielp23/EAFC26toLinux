@@ -117,9 +117,22 @@ There is no Nintendo shader container (`.bfsha`) as a file. The shaders are ther
 
 The Link's Awakening column comes from LASRecomp's source, not from the game's files.
 
+## Translated on the owner's PC
+
+First run of `tests/game/run_game.py`, 29 December 2026, Ryzen 7 5800X. Confirmed:
+
+| Module | Functions | Jump tables resolved | Jumps left to the slow fallback | Untranslated instructions |
+|---|---|---|---|---|
+| `main` | 279,615 | 7,389 of 7,403 (99.8%) | 14 | 2 |
+| `sdk` | 40,213 | 602 of 604 | 2 | 1 |
+| renderer | 1,692 | 131 of 132 | 1 | 2 |
+
+Translating took 81 seconds. Compiling stopped after 10 files of `main` had failed; the report did not say why. Probable: lack of
+memory. Such a function in the LLVM library took clang up to 6 GB, and 16 files were compiled at once. They now need 0.4 GB or less.
+
 ## Still open, and what answers it
 
 1. The exact list of NVN functions in use: a third run of `exefs_report.py`. Useful before milestone 4, not needed sooner.
 2. Which shader stages are in use, and the shaders themselves: the renderer running, or a study of the Frostbite data.
 3. Whether the ExeFS comes from the card or from the update. The RomFS must be from the same one.
-4. The 680 unrecognised indirect branches: a run of the generator, which analyses them more thoroughly than the scan.
+4. Whether the translated game compiles and matches the original: the next run.

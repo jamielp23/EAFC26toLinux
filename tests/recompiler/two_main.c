@@ -86,6 +86,16 @@ __asm__(".text\n.p2align 2\nodd_leaf: add x0, x0, x1\n br x30\n"
 __attribute__((visibility("hidden"))) extern u64 odd_outer(u64, u64) __asm__("odd_outer");
 EXPORT u64 t_odd_return(u64 seed, u64 n) { return mix(odd_outer(seed, n), odd_outer(n, seed)); }
 
+// a jump whose target is calculated, without a table: only the jump-to-anywhere fallback can translate it
+__asm__(".text\n.p2align 2\nodd_jump: adr x9, 1f\n and x10, x0, #3\n add x9, x9, x10, lsl #3\n br x9\n"
+        "1: add x0, x0, x1\n b 2f\n eor x0, x0, x1\n b 2f\n mul x0, x0, x1\n b 2f\n sub x0, x1, x0\n nop\n2: ret\n");
+__attribute__((visibility("hidden"))) extern u64 odd_jump(u64, u64) __asm__("odd_jump");
+EXPORT u64 t_odd_jump(u64 seed, u64 n) {
+    u64 h = seed;
+    for (u64 i = 0; i < n; i++) h = mix(odd_jump(h, i + 3), i);
+    return h;
+}
+
 u64 started __attribute__((visibility("default")));
 __attribute__((constructor)) static void init(void) { started = mix(rend_constants[1], 5); }
 EXPORT u64 t_started(u64 seed, u64 n) { return mix(started, seed + n); }

@@ -49,6 +49,9 @@ cd project && python3 -m venv .venv && .venv/bin/pip install lz4 capstone unicor
 If it is stopped, the same command goes on where it was. `--jobs 8` compiles fewer files at once, if the PC becomes too slow to use or
 runs out of memory.
 
+If files fail to compile, they are tried again at the end, one at a time. If one still fails, the check goes on without it and the report
+says why.
+
 ## 4. Result
 
 `fc26/project/generated/game/report.json`. It holds counts, times, addresses and register values. **Do not share anything else from

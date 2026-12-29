@@ -172,7 +172,11 @@ def resolve(code, br, entry, end, trust_check=True):
         load = where is not None and index_load(code.word(where))
         if load and (entry_reg == rm or not shift):
             break
-    else:
+    else:  # calculated in another way: say at least from where, because that address is not a function
+        for r in (rn, rm):
+            base = code.constant(r, at, far, end)
+            if base is not None and entry <= base < end:
+                return Table(None, False, base, 0, 0)
         return None
     fmt, size, table, index = load
     base, table_at = code.constant(base_reg, at, far, end), code.constant(table, where, far, end)
