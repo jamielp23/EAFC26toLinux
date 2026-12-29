@@ -135,6 +135,50 @@ static void worker(u64 n) {
     if (n & 1) svc_exit_thread(0, 0, 0, 0, 0, 0, 0);
 }
 
+// A semaphore as the SDK makes it: the one that adds to it looks at the word of the condition variable first, and makes no system call
+// when that says that nobody waits. So a thread that goes to sleep must have left its mark there before it gives up the lock.
+static u32 gate_lock, gate_key, gate_passed;
+static volatile u32 gate_count, gate_sleeper;
+#define ROUNDS 3000
+static void sleeper(u64 unused) {
+    const u32 me = gate_sleeper;
+    for (int i = 0; i < ROUNDS; i++) {
+        lock(&gate_lock, me);
+        while (!gate_count) svc_wait_key((u64)&gate_lock, (u64)&gate_key, me, -1ull, 0, 0, 0);
+        gate_count--;
+        unlock(&gate_lock, me);
+        __atomic_fetch_add(&gate_passed, 1, __ATOMIC_SEQ_CST);
+    }
+    svc_exit_thread(0, 0, 0, 0, 0, 0, 0);
+}
+static void sleeping_and_waking(u32 me) {
+    static u8 stack[0x4000] __attribute__((aligned(0x1000)));
+    u64 o[2], ticks, now;
+    CHECK(!svc_create_thread(0, (u64)sleeper, 0, (u64)stack + sizeof stack, 44, -2ull, o));
+    gate_sleeper = o[0];
+    CHECK(!svc_start_thread(o[0], 0, 0, 0, 0, 0, 0));
+    const u32 h = o[0];
+    u32 lost = 0;
+    for (u32 i = 0; i < ROUNDS; i++) {
+        for (volatile u32 k = 0; k < i % 64 * 8; k++) {}  // (hits every moment of the other one's way to sleep)
+        u32 nobody = 0;
+        while (!__atomic_compare_exchange_n(&gate_lock, &nobody, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) nobody = 0;
+        gate_count++;
+        if (__atomic_load_n(&gate_key, __ATOMIC_SEQ_CST)) svc_signal_key((u64)&gate_key, 1, 0, 0, 0, 0, 0);
+        unlock(&gate_lock, me);
+        __asm__ volatile("mrs %0, cntpct_el0" : "=r"(ticks));
+        while (__atomic_load_n(&gate_passed, __ATOMIC_SEQ_CST) <= i) {
+            __asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+            if (now - ticks < (lost ? 192000 : 19200000)) continue;  // a second, the first time
+            lost++, ticks = now;
+            svc_signal_key((u64)&gate_key, 1, 0, 0, 0, 0, 0);
+        }
+    }
+    if (lost) print("wake-ups lost: ", lost);
+    CHECK(!lost);
+    CHECK(!svc_wait(0, (u64)&h, 1, 5000000000, 0, 0, o));
+}
+
 static void threads(void) {
     u64 o[2];
     for (u64 i = 0; i < THREADS; i++) {
@@ -146,6 +190,7 @@ static void threads(void) {
         u32 h = (u32)handles[i];
         CHECK(!svc_wait(0, (u64)&h, 1, 20000000000ull, 0, 0, o));
     }
+    sleeping_and_waking(0x101);  // (the main thread's handle)
     CHECK(total == 3000 * THREADS && turn == 40 * THREADS);
     for (int i = 0; i < THREADS; i++)
         for (int k = 0; k < i; k++) CHECK(regions[i] != regions[k]);

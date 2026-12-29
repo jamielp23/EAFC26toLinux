@@ -10,6 +10,12 @@ OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
        'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')]
+# Corrections to LASRecomp's code. They go into a copy in the build folder: reference/ stays as it is. The text must be found exactly once.
+CORRECTIONS = {'kernel.c': [(
+    # svcWaitProcessWideKeyAtomic gave up the mutex before it marked the key as waited for. The SDK only signals a key with that mark, so a
+    # signal in between was never sent, and the thread slept for ever. The console's kernel marks the key first.
+    '    mutex_release(mutex);\n    bool traced',
+    '    __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);\n    mutex_release(mutex);\n    bool traced')]}
 INCLUDE = [os.path.join(ROOT, 'runtime', d) for d in ('include', 'loader', 'core')] + [LAS]
 
 
@@ -21,7 +27,18 @@ def build(folder):
     for f in OWN:
         jobs.append(['clang++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-c', os.path.join(ROOT, 'runtime', f)])
     for f in THEIRS:  # (its system call entry gets another name: core/dispatch.cpp has ours in front of it)
-        jobs.append(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O2', '-w', '-Drt_svc=las_svc', '-c', os.path.join(LAS, f)])
+        source = os.path.join(LAS, f)
+        if f in CORRECTIONS:
+            with open(source) as h:
+                text = h.read()
+            for old, new in CORRECTIONS[f]:
+                if text.count(old) != 1:
+                    raise ValueError(f'{f}: the place to correct was not found')
+                text = text.replace(old, new)
+            source = os.path.join(folder, f)
+            with open(source, 'w') as h:
+                h.write(text)
+        jobs.append(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O2', '-w', '-Drt_svc=las_svc', '-c', source])
     for j in jobs:
         if j[-1].endswith('am.c'):  # (services/additions.cpp completes some of its answers)
             j.insert(1, '-Dservice_new=nx_service_new')
