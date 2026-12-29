@@ -590,6 +590,25 @@ static void graphics(void) {
         CHECK(NVN(ProgramSetShaders, &program[2], 1, data) == 1);
     }
 
+    // Texture views: FC 26 has no more than 16 bytes for one
+    static Object pictures_pool;
+    struct { u64 view[2], behind[4]; } small = {{0, 0}, {11, 12, 13, 14}};
+    u64 *const view = small.view;
+    NVN(TextureBuilderSetDevice, &builder, &device), NVN(TextureBuilderSetDefaults, &builder);
+    NVN(TextureBuilderSetSize2D, &builder, 64, 64), NVN(TextureBuilderSetFormat, &builder, 0x25), NVN(TextureBuilderSetStorage, &builder, &pool, 0x28000ull);
+    CHECK(NVN(TextureInitialize, &texture[0], &builder) == 1);
+    NVN(TextureViewSetDefaults, view), NVN(TextureViewSetTarget, view, 10), NVN(TextureViewSetLevels, view, 2, 3), NVN(TextureViewSetLayers, view, 500, 2047);
+    NVN(TextureViewSetFormat, view, 0x38), NVN(TextureViewSetSwizzle, view, 5, 4, 3, 2), NVN(TextureViewSetDepthStencilMode, view, 1);
+    u32 got[4] = {0};
+    CHECK(NVN(TextureViewGetTarget, view, &got[0]) == 1 && got[0] == 10 && NVN(TextureViewGetFormat, view, &got[0]) == 1 && got[0] == 0x38);
+    CHECK(NVN(TextureViewGetLevels, view, &got[0], &got[1]) == 1 && got[0] == 2 && got[1] == 3);
+    CHECK(NVN(TextureViewGetLayers, view, &got[0], &got[1]) == 1 && got[0] == 500 && got[1] == 2047);
+    CHECK(NVN(TextureViewGetSwizzle, view, &got[0], &got[1], &got[2], &got[3]) == 1 && got[0] == 5 && got[1] == 4 && got[2] == 3 && got[3] == 2);
+    CHECK(NVN(TextureViewGetDepthStencilMode, view, &got[0]) == 1 && got[0] == 1 && NVN(TextureViewCompare, view, view) == 1);
+    CHECK(small.behind[0] == 11 && small.behind[1] == 12 && small.behind[2] == 13 && small.behind[3] == 14);
+    CHECK(NVN(TexturePoolInitialize, &pictures_pool, &pool, 0x20000ull, 512) == 1);
+    NVN(TexturePoolRegisterTexture, &pictures_pool, 256, &texture[0], view);
+
     // A list longer than its memory, with everything in it that the processor can see
     CHECK(NVN(CommandBufferInitialize, &commands, &device) == 1);
     NVN(CommandBufferSetMemoryCallback, &commands, out_of_memory), NVN(CommandBufferSetMemoryCallbackData, &commands, &pool);
@@ -604,6 +623,16 @@ static void graphics(void) {
     NVN(CommandBufferCopyBufferToBuffer, &commands, at + 0x208, at + 0x300, 16ull, 0);
     NVN(CommandBufferClearBuffer, &commands, at + 0x400, 32ull, 0xABCD1234u);
     NVN(CommandBufferReportCounter, &commands, 0, at + 0x500);
+    {   // Every command that takes a view, each with a format of its own (the report counts them)
+        const u64 views[1] = {(u64)view}, targets[1] = {(u64)&texture[0]};
+        static const int region[6] = {0, 0, 0, 4, 4, 1};
+        static const float color[4];
+        NVN(TextureViewSetFormat, view, 0x39), NVN(CommandBufferSetRenderTargets, &commands, 1, targets, views, 0ull, 0ull);
+        NVN(TextureViewSetFormat, view, 0x3A), NVN(CommandBufferSetRenderTargets, &commands, 0, 0ull, 0ull, &texture[0], view);
+        NVN(TextureViewSetFormat, view, 0x3B), NVN(CommandBufferClearTexture, &commands, &texture[0], view, region, color);
+        NVN(TextureViewSetFormat, view, 0x3C), NVN(CommandBufferCopyBufferToTexture, &commands, at + 0x400, &texture[0], view, region, 0);
+        NVN(CommandBufferSetRenderTargets, &commands, 0, 0ull, 0ull, 0ull, 0ull);
+    }
     NVN(CommandBufferSignalEvent, &commands, &event, 0, 0, 0, 77u);
     const u64 list = NVN(CommandBufferEndRecording, &commands);
     CHECK(asked_for_memory >= 3 && !pool_memory[0x300] && *(u32 *)(pool_memory + 0x100) == 0);  // (nothing happens before it is handed in)
@@ -662,6 +691,7 @@ EXPORT void nnMain(u64 test) {
     print("guest failures: ", failures);
     if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
+    if (test == 11) NVN(MultisampleStateSetDefaults, (u8 *)__builtin_frame_address(0) - 8);  // an object that is smaller than the runtime thinks
     if (test == 9 || test == 10) {  // a crash in the runtime itself, and one in the C library that it calls
         static u64 texture[64], behind[1024];
         texture[0] = test == 9 ? 1 : (u64)behind;

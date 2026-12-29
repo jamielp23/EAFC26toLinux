@@ -78,7 +78,17 @@ unsigned slot(uint64_t pc) { return unsigned((pc >> 4) ^ (pc >> 14)) & (kCache -
         h.calls.fetch_add(1, std::memory_order_relaxed);
         t_host[t_host_count++ % kHostCalls] = {h.name.c_str(), {c->x[0], c->x[1], c->x[2], c->x[3]}, c->x[30]};
         if (!h.fn) FATAL("the game needs %s, which the runtime does not have yet (called from %s)\n", h.name.c_str(), describe(c->x[30]).c_str());
-        [[clang::musttail]] return h.fn(c);
+        // Objects such as builders lie on the program's stack, with sizes that only the program knows. A function of ours that takes one for
+        // bigger than it is writes over the caller's saved registers, and the program crashes much later. So it is noticed here.
+        const uint64_t frame = c->x[29];
+        if (frame & 7 || frame < c->sp || frame - c->sp > 0x10000) [[clang::musttail]] return h.fn(c);
+        uint64_t saved[2];
+        std::memcpy(saved, reinterpret_cast<void *>(frame), 16);
+        h.fn(c);
+        if (std::memcmp(saved, reinterpret_cast<void *>(frame), 16)) [[unlikely]]
+            FATAL("%s wrote over the frame of its caller, %s, at %llx: an object there is smaller than the runtime thinks\n", h.name.c_str(),
+                  describe(saved[1]).c_str(), (unsigned long long)frame);
+        return;
     }
     GuestFn f = find(pc);
     if (!f) FATAL("no function at %s (called from %s)\n", describe(pc).c_str(), describe(c->x[30]).c_str());

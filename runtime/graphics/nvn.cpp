@@ -2,6 +2,7 @@
 #include <time.h>
 
 #include <atomic>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -88,8 +89,46 @@ template <int kWhich> void then(Cpu *c) {
 constexpr HostFn kThen[] = {then<0>, then<1>, then<2>, then<3>, then<4>};
 static_assert(std::size(kThen) == std::size(kAdded));
 
+// Texture views are filled in by the program itself, often on its stack. LASRecomp's game has 0x28 bytes for one, FC 26 no more than 0x10: with
+// LASRecomp's layout the kind of the texture (at 0x10) went over the caller's frame. So here they are packed; nx_view_read unpacks one.
+std::map<std::pair<uint32_t, uint32_t>, unsigned> g_view_formats;
+struct PackedView {
+    uint8_t set, ds_mode, target, levels;
+    uint16_t layers, first_layer, format;
+    uint8_t first_level, swizzle[4];
+};
+static_assert(sizeof(PackedView) <= 16);
+PackedView &view(Cpu *c) { return *reinterpret_cast<PackedView *>(c->x[0]); }
+void give(Cpu *c, int i, uint32_t v) { std::memcpy(reinterpret_cast<void *>(c->x[i]), &v, 4); }
+template <typename T> T fitted(uint64_t v) {  // (told, not cut off in silence)
+    const uint32_t n = uint32_t(v);
+    if (n > std::numeric_limits<T>::max()) FATAL("a texture view with the value %#x, which has no room\n", n);
+    return T(n);
+}
+constexpr struct { const char *name; HostFn fn; } kViews[] = {
+    {"SetDefaults", [](Cpu *c) { std::memset(&view(c), 0, sizeof(PackedView)); }},
+    {"SetLevels", [](Cpu *c) { auto &v = view(c); v.set |= 1, v.first_level = fitted<uint8_t>(c->x[1]), v.levels = fitted<uint8_t>(c->x[2]); }},
+    {"SetLayers", [](Cpu *c) { auto &v = view(c); v.set |= 2, v.first_layer = fitted<uint16_t>(c->x[1]), v.layers = fitted<uint16_t>(c->x[2]); }},
+    {"SetFormat", [](Cpu *c) { auto &v = view(c); v.set |= 4, v.format = fitted<uint16_t>(c->x[1]); }},
+    {"SetSwizzle", [](Cpu *c) { auto &v = view(c); v.set |= 8; for (int i = 0; i < 4; i++) v.swizzle[i] = fitted<uint8_t>(c->x[1 + i]); }},
+    {"SetDepthStencilMode", [](Cpu *c) { auto &v = view(c); v.set |= 16, v.ds_mode = fitted<uint8_t>(c->x[1]); }},
+    {"SetTarget", [](Cpu *c) { auto &v = view(c); v.set |= 32, v.target = fitted<uint8_t>(c->x[1]); }},
+    {"GetLevels", [](Cpu *c) { auto &v = view(c); give(c, 1, v.first_level), give(c, 2, v.levels), c->x[0] = v.set & 1; }},
+    {"GetLayers", [](Cpu *c) { auto &v = view(c); give(c, 1, v.first_layer), give(c, 2, v.layers), c->x[0] = v.set >> 1 & 1; }},
+    {"GetFormat", [](Cpu *c) { auto &v = view(c); give(c, 1, v.format), c->x[0] = v.set >> 2 & 1; }},
+    {"GetSwizzle", [](Cpu *c) { auto &v = view(c); for (int i = 0; i < 4; i++) give(c, 1 + i, v.swizzle[i]); c->x[0] = v.set >> 3 & 1; }},
+    {"GetDepthStencilMode", [](Cpu *c) { auto &v = view(c); give(c, 1, v.ds_mode), c->x[0] = v.set >> 4 & 1; }},
+    {"GetTarget", [](Cpu *c) { auto &v = view(c); give(c, 1, v.target), c->x[0] = v.set >> 5 & 1; }},
+    {"Compare", [](Cpu *c) { c->x[0] = !std::memcmp(&view(c), reinterpret_cast<void *>(c->x[1]), sizeof(PackedView)); }},
+};
+
 uint64_t nvn_function(std::string_view name) {
     HostFn fn = theirs(name);
+    if (name.starts_with("nvnTextureView")) {
+        fn = nullptr;  // (one without an entry above would use LASRecomp's layout)
+        for (const auto &v : kViews)
+            if (name.substr(14) == v.name) fn = v.fn;
+    }
     for (size_t i = 0; i < std::size(kAdded); i++)
         if (name == kAdded[i].name) fn = kThen[i];
     if (name == "nvnBootstrapLoader") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[0])); };
@@ -207,6 +246,9 @@ void graphics_report() {
     for (const auto &[f, n] : g_textures.formats) s += " " + std::to_string(f) + (nvn_format_info(f)->bpb && f ? "" : "?") + "x" + std::to_string(n);
     if (!s.empty()) LOG("[nvn] texture formats (NVN's number x how often):%s\n", s.substr(0, 540).c_str());
     s.clear();
+    for (const auto &[f, n] : g_view_formats) s += " " + std::to_string(f.first) + "as" + std::to_string(f.second) + "x" + std::to_string(n);
+    if (!s.empty()) LOG("[nvn] textures used in another format:%s\n", s.substr(0, 540).c_str());
+    s.clear();
     for (const auto &[f, n] : g_textures.targets) s += " " + std::to_string(f) + "x" + std::to_string(n);
     if (!s.empty()) LOG("[nvn] texture kinds (NVN's number x how often):%s\n", s.c_str());
     l.unlock();
@@ -236,7 +278,15 @@ void backend_present(NvnTexture *t) {  // waits for the display's next turn: 60 
     }
 }
 void backend_texture_destroyed(NvnTexture *) {}
-void backend_texture_view_format(NvnTexture *, uint32_t) {}
+void backend_texture_view_format(NvnTexture *t, uint32_t format) {
+    std::lock_guard l(g_lock);
+    g_view_formats[{t->format, format}]++;
+}
+// Called by the corrected copies of LASRecomp's objects.c and cmdbuf.c (tests/support/runtime_build.py)
+void nx_view_read(NvnTextureView *to, uint64_t guest) {
+    const auto &v = *reinterpret_cast<const PackedView *>(guest);
+    *to = {v.set, v.first_level, v.levels, v.first_layer, v.layers, v.format, v.target, v.ds_mode, {v.swizzle[0], v.swizzle[1], v.swizzle[2], v.swizzle[3]}};
+}
 void backend_pool_written(uint64_t, uint64_t) {}
 void renderer_sync(void) {}
 void renderer_flush(void) {}

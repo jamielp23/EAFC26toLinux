@@ -126,7 +126,7 @@ def main():
         return r
     r = run('checks from the guest\'s side', [], 0, r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
             r'command draw: 200\n', r'1 command lists run, 12 frames shown', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 1 different ones, 1 translated', r'geom: 1 different ones, 0 translated',
-            r'not translated, 1 times: cset\n', times=20)
+            r'not translated, 1 times: cset\n', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=20)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
         order = re.findall(r'\[start\] (nn::init::Start calls its function \d|initialising \w+|__nnmusl_init_dso)', r.stderr)
@@ -156,14 +156,15 @@ def main():
     run('a function the runtime lacks', ['--test=1'], 3, r'called nvnNotThere\(1, .*\) from main\+0x\w+ \(nnMain', r'\[end\] the game needs nvnNotThere', r'called from main\+0x\w+ \(nnMain')
     run('a memory fault', ['--test=2'], 3, r'\[end\] memory fault at address 7180000000', r'\[fatal\]   in main\+0x\w+ \(nnMain')
     for what, option, wanted in (('the place of a crash in the game', '--test=8', ['in the game, f_[0-9a-f]+', r'crashed: .*ea = x\[(\d+)\] \+ 0x2; .*LD16\(ea\).*', r'.*before: .*LD64\(ea\); x\[(\d+)\] = .*']),
-                                 ('the place of a crash in the runtime', '--test=9', [r'in the runtime, hle_nvnTextureGetWidth at objects\.c:482', 'called from the game, f_[0-9a-f]+']),
-                                 ('the place of a crash in a library', '--test=10', ['in a library of the system', 'called from the game, f_[0-9a-f]+'])):
+                                 ('the place of a crash in the runtime', '--test=9', [r'in the runtime, hle_nvnTextureGetWidth at objects\.c:\d+', r'in the runtime, .*miss.* at dispatch\.cpp:\d+', 'called from the game, f_[0-9a-f]+']),
+                                 ('the place of a crash in a library', '--test=10', ['in a library of the system', r'in the runtime, .*miss.* at dispatch\.cpp:\d+', 'called from the game, f_[0-9a-f]+'])):
         r = run(what, [option], 3, r'memory fault at address')
         lines = find_fault.summary(r.stderr.splitlines(), program, os.path.join(build, 'code')) if r else []
         print('\n'.join('    ' + x for x in lines))
         if len(lines) < len(wanted) or not all(re.fullmatch(re.escape('[place] ') + w, x) for w, x in zip(wanted, lines)):
             bad += 1
             print(f'FAILED: {what}')
+    run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
     run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[end\] still running after 2 seconds')
     run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999', r'message to fsp-srv: command 9999 -> no answer\n',

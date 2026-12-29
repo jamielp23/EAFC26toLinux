@@ -12,12 +12,24 @@ OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core
        'graphics/nvn.cpp', 'graphics/shaders.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
     [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]
+
+
+def view(to, guest):
+    return f'{{ extern void nx_view_read(NvnTextureView *, uint64_t); nx_view_read({to}, {guest}); }}'
+
+
 # Corrections to LASRecomp's code. They go into a copy in the build folder: reference/ stays as it is. The text must be found exactly once.
 CORRECTIONS = {'kernel.c': [(
     # svcWaitProcessWideKeyAtomic gave up the mutex before it marked the key as waited for. The SDK only signals a key with that mark, so a
     # signal in between was never sent, and the thread slept for ever. The console's kernel marks the key first.
     '    mutex_release(mutex);\n    bool traced',
-    '    __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);\n    mutex_release(mutex);\n    bool traced')]}
+    '    __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);\n    mutex_release(mutex);\n    bool traced')],
+    # Texture views have a smaller layout than LASRecomp's (graphics/nvn.cpp)
+    'nvn/objects.c': [('memcpy(&e->view, AP(3), sizeof e->view);', view('&e->view', 'A(3)'))],
+    'nvn/cmdbuf.c': [('memcpy(&rt.views[i], (void *)(uintptr_t)views[i], sizeof(NvnTextureView));', view('&rt.views[i]', 'views[i]')),
+                     ('memcpy(&rt.dview, (void *)(uintptr_t)s.x[5], sizeof(NvnTextureView));', view('&rt.dview', 's.x[5]')),
+                     ('memcpy(&ct.view, (void *)(uintptr_t)s.x[2], sizeof ct.view);', view('&ct.view', 's.x[2]')),
+                     ('memcpy(&t->view, (void *)(uintptr_t)view, sizeof t->view);', view('&t->view', 'view'))]}
 INCLUDE = [os.path.join(ROOT, 'runtime', d) for d in ('include', 'loader', 'core')] + [LAS]
 
 
@@ -37,10 +49,10 @@ def build(folder):
                 if text.count(old) != 1:
                     raise ValueError(f'{f}: the place to correct was not found')
                 text = text.replace(old, new)
-            source = os.path.join(folder, f)
+            source = os.path.join(folder, os.path.basename(f))
             with open(source, 'w') as h:
                 h.write(text)
-        jobs.append(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O2', '-w', '-Drt_svc=las_svc', '-c', source])
+        jobs.append(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O2', '-w', '-Drt_svc=las_svc', '-I', os.path.dirname(os.path.join(LAS, f)), '-c', source])
     for j in jobs:
         if j[-1].endswith('am.c'):  # (services/additions.cpp completes some of its answers)
             j.insert(1, '-Dservice_new=nx_service_new')
