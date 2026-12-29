@@ -19,6 +19,7 @@ import os
 import platform
 import random
 import re
+import resource
 import shutil
 import struct
 import subprocess
@@ -89,9 +90,30 @@ def check_machine(out, bytes_in):
 # ---- compiling
 
 def reason(r):
-    lines = [x for x in r.stderr.splitlines() if 'error' in x or 'signal' in x.lower() or 'killed' in x.lower() or 'Assertion' in x]
-    end = f'stopped by signal {-r.returncode}' if r.returncode < 0 else f'ended with {r.returncode}'
-    return end + ''.join('; ' + re.sub(r'\S*/', '', x)[:200] for x in lines[:4])
+    """Why the compiler failed, in one line: names of compiler parts and addresses of functions, no generated code."""
+    lines = r.stderr.splitlines()
+    out = [f'stopped by signal {-r.returncode}' if r.returncode < 0 else f'ended with {r.returncode}']
+    out += [re.sub(r'\S*/', '', x)[:200] for x in lines if 'error:' in x or 'Assertion' in x][:3]
+    work = [re.sub(r'\S*/', '', x).strip()[:160] for x in lines if re.match(r'[1-9]\d*\.\s', x)]  # what it was working on
+    out += work[-2:]
+    places = re.findall(r'\(\S*/(\S+\+0x[0-9a-f]+)\)$', r.stderr, re.M)
+    if places:
+        out.append('at ' + ' '.join([x for x in places if not x.startswith('libc.')][3:9]))  # (the first three print this)
+    frames = [m.group(1) for m in (re.match(r'\s*#?\d+ .*?((?:llvm|clang)::[\w:~]+)', x) for x in lines) if m]
+    frames = [f for f in frames if not f.startswith('llvm::sys::')]
+    if frames:
+        out.append(f'{len(frames)} calls deep, innermost ' + ' < '.join(dict.fromkeys(frames[:40]))[:400])
+    return '; '.join(out)
+
+
+# What is tried, in this order, for a file that failed. The report says which one worked: that tells the cause.
+REMEDIES = [('alone, 1 GB of stack', []), ('without optimisation', ['-O0'])]
+
+
+def more_stack():
+    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
+    want = 1 << 30
+    resource.setrlimit(resource.RLIMIT_STACK, (want if hard == resource.RLIM_INFINITY else min(want, hard), hard))
 
 
 def stand_in(c, inc):
@@ -104,7 +126,7 @@ def stand_in(c, inc):
 
 def compile_all(folder, jobs, names, extra):
     """Compiles what is out of date. A file that does not compile is replaced by one whose functions stop the program when they
-    are called, so that all others can still be checked. Returns (objects, number compiled, processor seconds, failures)."""
+    are called, so that all others can still be checked. Returns (objects, number compiled, processor seconds, failures, remedies)."""
     # Another compiler or other flags: everything is out of date.
     stamp = os.path.join(folder, 'compiler.txt')
     now = subprocess.run(['clang', '--version'], capture_output=True, text=True).stdout.split('\n')[0] + ' ' + ' '.join(CFLAGS)
@@ -115,7 +137,7 @@ def compile_all(folder, jobs, names, extra):
         same = False
     headers = [os.path.join(d, f) for d in (INCLUDE[0], INCLUDE[2]) for f in os.listdir(d) if f.endswith('.h')]
     newest = max(os.path.getmtime(h) for h in headers)
-    inc = [x for d in INCLUDE for x in ('-I', d)] + ['-fno-caret-diagnostics']  # (messages without the code they are about)
+    inc = [x for d in INCLUDE for x in ('-I', d)] + ['-fno-caret-diagnostics', '-fno-crash-diagnostics']  # (messages without the code they are about)
     todo, objects = [], []
     for c in [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith('.c')] + extra:
         o = os.path.join(folder, os.path.basename(c)) + '.o'
@@ -130,11 +152,11 @@ def compile_all(folder, jobs, names, extra):
         with open(stamp, 'w') as f:
             f.write(now)
     todo.sort(reverse=True)  # the big ones first, so that none is left over at the end
-    total, done, failed, again, t0, shown = sum(t[0] for t in todo), 0, {}, [], time.time(), 0
+    total, done, failed, first, again, t0, shown = sum(t[0] for t in todo), 0, {}, {}, [], time.time(), 0
 
-    def one(job):
+    def one(job, **options):
         size, cmd, o = job
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', **options)
         if r.returncode == 0:
             os.replace(o + '.part', o)
         return size, o, r
@@ -145,6 +167,7 @@ def compile_all(folder, jobs, names, extra):
             done += size
             if r.returncode:
                 again.append((size, next(t[1] for t in todo if t[2] == o), o))
+                first[os.path.basename(o)[:-2]] = reason(r)
                 say(f'  {os.path.basename(o)[:-2]} failed, to be tried again at the end: {reason(r)}')
                 if len(again) >= 30 and len(again) == i:  # nothing works: something is wrong with the machine, not with a file
                     pool.shutdown(cancel_futures=True)
@@ -154,18 +177,24 @@ def compile_all(folder, jobs, names, extra):
                 shown = t
                 say(f'  {i} of {len(todo)} files, {done / total:.0%}, {t / 60:.0f} min so far, about {t * (total - done) / done / 60:.0f} min left')
     if again:
-        say(f'  trying {len(again)} files again, one at a time (they may have run out of memory)')
-    for job in again:
-        _size, o, r = one(job)
-        if r.returncode:
-            name = os.path.basename(o)[:-2]
-            failed[name] = reason(r)
+        say(f'  trying {len(again)} files again, one at a time, in other ways')
+    remedies = {}
+    for size, cmd, o in again:
+        name = os.path.basename(o)[:-2]
+        for remedy, flags in REMEDIES:
+            r = one((size, [*cmd, *flags], o), preexec_fn=more_stack)[2]
+            if r.returncode == 0:
+                say(f'  {name} compiled: {remedy}')
+                remedies[name] = {'first': first[name], 'worked': remedy}
+                break
+        else:
+            failed[name] = f'{first[name]}; last attempt: {reason(r)}'
             say(f'  {name} does not compile: {failed[name]}')
             if not name.startswith(tuple(f'{m}_' for m in names)) or name.endswith('_table.c'):
                 sys.exit('The program cannot do without that file.')
             objects[objects.index(o)] = stand_in(o[:-2], inc)
     after = os.times()
-    return objects, len(todo), round(after.children_user + after.children_system - before.children_user - before.children_system), failed
+    return objects, len(todo), round(after.children_user + after.children_system - before.children_user - before.children_system), failed, remedies
 
 
 # ---- the original on an emulated processor
@@ -413,8 +442,8 @@ def main():
     report['memory_gb_available'] = round(memory_gb(), 1)
     say(f'2/4 Compiling, {jobs} files at once. If you stop it, the same command goes on from there.')
     t = time.time()
-    objects, compiled, cpu, failed = compile_all(out, jobs, [m[0] for m in modules], [os.path.join(HERE, 'compare.cpp'), os.path.join(ROOT, 'runtime', 'loader', 'module_loader.cpp')])
-    report['compile'] = {'files': compiled, 'seconds': round(time.time() - t), 'processor_seconds': cpu, 'failed': failed}
+    objects, compiled, cpu, failed, remedies = compile_all(out, jobs, [m[0] for m in modules], [os.path.join(HERE, 'compare.cpp'), os.path.join(ROOT, 'runtime', 'loader', 'module_loader.cpp')])
+    report['compile'] = {'files': compiled, 'seconds': round(time.time() - t), 'processor_seconds': cpu, 'failed': failed, 'needed_a_remedy': remedies}
     save()
     if failed:
         say(f'  {len(failed)} files do not compile; going on without them')

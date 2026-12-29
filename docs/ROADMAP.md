@@ -28,7 +28,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 2. Function discovery without frame descriptions | At least 99% of described functions found with the descriptions hidden | OpenCV 99.96%: **done**. LLVM 91.3%: the target was wrong for it, because 10,381 of its functions are missed and at most 162 of those are referred to by any code. Counting only functions that are referred to: 99.85% |
 | 3. Generator that works in parts | LLVM library within 3 GB | **Done**: 0.76 GB in the largest process (was 6.2 GB). The output is meant to differ from LASRecomp's: fewer false functions |
 | 4. General jump table analysis | At least 95% resolved on both libraries | **Done**: OpenCV 100%, LLVM 97.8% (LASRecomp: 0% and 0.1%) |
-| 5. The three FC 26 modules, on the owner's computer | The milestone's own | Translated, 99.8% of jump tables resolved. Compiling stopped at 10 files, probably for lack of memory; changed, to be run again |
+| 5. The three FC 26 modules, on the owner's computer | The milestone's own | 19,461 of 19,461 runs equal, all modules linked. Left: 23 of 3,773 files of `main` on which clang crashes |
 
 Left for later, and reported by the loader or generator rather than hidden: thread-local descriptors (2 in the renderer),
 `setjmp` / `longjmp`, `nn::ro`. These belong to milestone 3.

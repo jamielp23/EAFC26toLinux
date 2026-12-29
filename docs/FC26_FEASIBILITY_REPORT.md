@@ -13,7 +13,7 @@ engineering work, much of it large. Graphics (milestone 4) is the next point whe
 - **Against:** 8 times the code of Link's Awakening, almost no function descriptions, a Frostbite renderer whose
   demands are not known yet, and deep online integration.
 - **Shown to work here, on our own test programs:** LASRecomp's recompiler gives results identical to an emulated Cortex-A57 on x86-64. So does
-  this project's generator with its own loader, on a program in two modules built like FC 26 and on 19,821 functions of open-source libraries.
+  this project's generator with its own loader, on a program in two modules built like FC 26 and on 19,821 functions of open-source libraries, and on 7,173 functions of FC 26 itself.
 - **Not shown:** that FC 26's modules load, that its shaders translate, that it starts, or how fast it would run.
 
 ## What was measured
@@ -125,6 +125,7 @@ and in the recompiled code, and every register and all memory written must match
 | FFmpeg | 10,775 | 4,411 | 7,462 of 7,462 |
 | OpenCV | 20,000 | 6,126 | 16,506 of 16,506 |
 | LLVM | 20,000 | 6,565 | 18,384 of 18,384 |
+| FC 26, all three modules (on the owner's PC) | 20,000 | 7,173 | 19,461 of 19,461 |
 
 - Functions that need real objects as arguments stop in the emulator too and are not comparable.
 - The first OpenCV run had 23 unequal runs in 14 functions: hand-written assembly that returns with `br x30`, which the translator took for a call. Fixed.

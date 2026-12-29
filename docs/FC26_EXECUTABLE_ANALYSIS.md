@@ -119,7 +119,7 @@ The Link's Awakening column comes from LASRecomp's source, not from the game's f
 
 ## Translated on the owner's PC
 
-First run of `tests/game/run_game.py`, 29 December 2026, Ryzen 7 5800X. Confirmed:
+First run of `tests/game/run_game.py`, 29 December 2026, desktop PC with 16 threads. Confirmed:
 
 | Module | Functions | Jump tables resolved | Jumps left to the slow fallback | Untranslated instructions |
 |---|---|---|---|---|
@@ -127,12 +127,21 @@ First run of `tests/game/run_game.py`, 29 December 2026, Ryzen 7 5800X. Confirme
 | `sdk` | 40,213 | 602 of 604 | 2 | 1 |
 | renderer | 1,692 | 131 of 132 | 1 | 2 |
 
-Translating took 81 seconds. Compiling stopped after 10 files of `main` had failed; the report did not say why. Probable: lack of
-memory. Such a function in the LLVM library took clang up to 6 GB, and 16 files were compiled at once. They now need 0.4 GB or less.
+Second run, the same day. Confirmed:
+
+- 19,461 of 19,461 runs equal to the emulated Cortex-A57, over 7,173 functions of the 20,000 sampled; no function differs.
+  12,137 of the others need real arguments, 665 make a system call or trap, 25 run too long.
+- The three modules load and link with no unresolved import. Two thread-local descriptors are not handled yet.
+- Translating takes 81 seconds, compiling 24 minutes; 914 MB of program.
+- 23 of the 3,773 files of `main` do not compile: clang 18.1 itself crashes (code 139) with 26.7 GB of memory free, also when run
+  alone. Their functions were replaced by ones that stop the program, so they are not translated yet.
+
+Lack of memory, the cause assumed after the first run, is ruled out for these. The real cause is unknown. The check now records where
+the compiler crashes, then tries 1 GB of stack, then no optimisation, and reports which one worked.
 
 ## Still open, and what answers it
 
 1. The exact list of NVN functions in use: a third run of `exefs_report.py`. Useful before milestone 4, not needed sooner.
 2. Which shader stages are in use, and the shaders themselves: the renderer running, or a study of the Frostbite data.
 3. Whether the ExeFS comes from the card or from the update. The RomFS must be from the same one.
-4. Whether the translated game compiles and matches the original: the next run.
+4. Why clang crashes on 23 files: the next run.
