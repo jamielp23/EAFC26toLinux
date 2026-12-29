@@ -32,7 +32,9 @@ inline const TextureFormat &texture_format(uint32_t f) {  // three bytes for eac
     {F(ASTC_5x4_SRGB_BLOCK)}, {F(ASTC_5x5_SRGB_BLOCK)}, {F(ASTC_6x5_SRGB_BLOCK)}, {F(ASTC_6x6_SRGB_BLOCK)}, {F(ASTC_8x5_SRGB_BLOCK)},
     {F(ASTC_8x6_SRGB_BLOCK)}, {F(ASTC_8x8_SRGB_BLOCK)}, {F(ASTC_10x5_SRGB_BLOCK)}, {F(ASTC_10x6_SRGB_BLOCK)}, {F(ASTC_10x8_SRGB_BLOCK)},
     {F(ASTC_10x10_SRGB_BLOCK)}, {F(ASTC_12x10_SRGB_BLOCK)}, {F(ASTC_12x12_SRGB_BLOCK)}, {F(R5G5B5A1_UNORM_PACK16)}, {F(R5G5B5A1_UNORM_PACK16)},
-    {F(R5G5B5A1_UNORM_PACK16)}, {F(B8G8R8A8_UNORM), true}, {F(B8G8R8A8_UNORM)}, {F(B8G8R8A8_SRGB), true}, {F(B8G8R8A8_SRGB)},
+    {F(R5G5B5A1_UNORM_PACK16)}, {F(B8G8R8A8_UNORM)}, {F(B8G8R8A8_UNORM)}, {F(B8G8R8A8_SRGB)}, {F(B8G8R8A8_SRGB)},  // (0x98 and 0x9A: LASRecomp's
+    // table says without a fourth channel, but the logos of FC 26 are 0x9A and are cut out with it)
+
     };
     return all[f < std::size(all) ? f : 0];
 }

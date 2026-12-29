@@ -346,7 +346,7 @@ void keep_picture(NvnTexture *t, uint64_t now) {  // (under the display's lock)
     const uint64_t wanted = g_wanted;
     const bool asked = wanted && now >= wanted;
     vulkan_look(false);
-    if (g_pictures.empty() || (now < next && !asked) || n >= 60) return;
+    if (g_pictures.empty() || (now < next && !asked) || n >= 150) return;
     if (asked) g_wanted = 0;
     else next = now + uint64_t(g_every * 1e9);
     std::vector<uint8_t> rgb;

@@ -55,7 +55,7 @@ game's code and must not be shared, except `report.json` and `start-report.txt`.
 ## Tests
 
 On x86-64 Linux with AVX2, with clang, lld, CMake, Ninja the Python packages `lz4`, `capstone` and `unicorn`, and for the graphics
-`glslang-tools`, `spirv-tools`, `libvulkan-dev`, `mesa-vulkan-drivers` and `vulkan-validationlayers` (Ubuntu's names; no graphics card is needed):
+`glslang-tools`, `spirv-tools`, `libvulkan-dev`, `mesa-vulkan-drivers`, `vulkan-validationlayers` and `libopus0` (Ubuntu's names; no graphics card is needed):
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && cmake --build build && ctest --test-dir build -j4 --output-on-failure

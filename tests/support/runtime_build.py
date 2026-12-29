@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
-       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/controller.cpp',
+       'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/opus.cpp', 'services/controller.cpp',
        'services/applets.cpp', 'services/accounts.cpp', 'core/watch.cpp',
        'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/vulkan.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
@@ -130,4 +130,4 @@ def build(folder):
 def link(objects, out):
     with open(out + '.rsp', 'w') as f:
         f.write('\n'.join(f'"{o}"' for o in objects))
-    subprocess.run(['clang++', '-fuse-ld=lld', '@' + out + '.rsp', '-lm', '-lvulkan', '-o', out], check=True)
+    subprocess.run(['clang++', '-fuse-ld=lld', '@' + out + '.rsp', '-lm', '-ldl', '-lvulkan', '-o', out], check=True)

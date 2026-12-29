@@ -33,7 +33,7 @@ card. A container cannot be given the card later. If you have an older one named
 built is in the folder `fc26` and is used again, so only the next command is needed, not the two after it.
 
 ```bash
-apt update && apt install -y git clang lld python3-venv glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
+apt update && apt install -y git clang lld python3-venv glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers libopus0
 ```
 
 ```bash

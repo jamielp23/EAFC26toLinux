@@ -188,14 +188,20 @@ static void drawing(void) {
     // The fourth byte counts or not as the format says under which a texture is used, not the one it was made with
     static Object bare;
     static u32 other_view[10];
-    picture(&bare, 0x98, 8, 8, 1, 0, 0);
-    NVN(TextureViewSetDefaults, other_view), NVN(TextureViewSetFormat, other_view, 0x99);
+    picture(&bare, 0x37, 8, 8, 1, 0, 0);
+    NVN(TextureViewSetDefaults, other_view), NVN(TextureViewSetFormat, other_view, 0x38);
     NVN(TexturePoolRegisterTexture, &names, 260, &bare, 0ull), NVN(TexturePoolRegisterTexture, &names, 261, &bare, other_view);
-    for (int i = 0; i < 64; i++) given[0x200 + i] = 0x40102030;
+    for (int i = 0; i < 64; i++) given[0x200 + i] = 0x40FF00FF;
     record(), inputs(), area(8, 8), CMD(CopyBufferToTexture, given + 0x200, &bare, 0ull, full, 0), CMD(BindProgram, &combined, 0x1Fu);
     for (int i = 0; i < 2; i++) target(&tiny, 0, 0), CMD(BindTexture, 1, 0, NVN(DeviceGetTextureHandle, &device, 260 + i, 256)), CMD(DrawArrays, 4, all_green, 6), take(&tiny, 8, 8, i);
     run();
-    PIXEL(0, 8, 3, 3, 0xFF302010), PIXEL(1, 8, 3, 3, 0x40302010);
+    PIXEL(0, 8, 3, 3, 0xFFFF00FF), PIXEL(1, 8, 3, 3, 0x40FF00FF);
+    static Object logo;
+    picture(&logo, 0x9A, 8, 8, 1, 0, 0), NVN(TexturePoolRegisterTexture, &names, 262, &logo, 0ull);
+    record(), inputs(), area(8, 8), CMD(CopyBufferToTexture, given + 0x200, &logo, 0ull, full, 0), CMD(BindProgram, &combined, 0x1Fu);
+    target(&tiny, 0, 0), CMD(BindTexture, 1, 0, NVN(DeviceGetTextureHandle, &device, 262, 256)), CMD(DrawArrays, 4, all_green, 6), take(&tiny, 8, 8, 0);
+    run();
+    PIXEL(0, 8, 3, 3, 0x40FF00FF);
     // The processor changes the rows, and the next list sees it
     ((u32 *)NVN(TextureGetTextureAddress, &rows))[2] = 0xFF123456;
     record(), inputs(), area(8, 8), target(&tiny, 0, 0), CMD(BindTexture, 1, 0, NVN(DeviceGetTextureHandle, &device, 257, 256)), CMD(BindProgram, &combined, 0x1Fu), CMD(DrawArrays, 4, all_green, 6);

@@ -3,7 +3,7 @@ import os
 import struct
 import zlib
 
-ACROSS, MOST, WIDTH = 4, 20, 480  # the sheet: pictures in a row, in all, and how wide each is at most
+ACROSS, MOST, WIDTH = 4, 32, 480  # the sheet: pictures in a row, in all, and how wide each is at most
 
 
 def read(path):

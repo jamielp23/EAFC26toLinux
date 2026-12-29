@@ -12,7 +12,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | Under way: all three modules load, link and run their start-up code on the owner's PC |
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | Under way, see below |
 | 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | **Done** on the owner's PC: 5,264 frames at 29.5 a second in a start of 180 seconds (the twentieth), ended by the time limit. The twenty-first drew its loading screen |
-| 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | Under way. In the twenty-fourth start the game followed the controller through the screens of a first start, up to the choice of a league, see "Next step" |
+| 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | Under way. In the twenty-fourth start the game followed the controller through the screens of a first start, and in the twenty-fifth up to the choice of a club, see "Next step" |
 | 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | |
 | 8 | Gameplay | A full match against the AI finishes with the right score and clock; screenshots compared with the Switch at fixed points | |
 | 9 | Audio and presentation | Crowd, commentary, music and replays present through a full match | The sound service exists and keeps time; what it receives is not audible yet |
@@ -71,9 +71,12 @@ Milestone 6: go through the screens of a first start to the main menu, and draw 
 - Confirmed: until then the only things it had waited for were a controller, a place for a vibration device, and the console's window
   that asks who is playing. It has all three.
 - Confirmed: one vertex shader was not translated (`LEA.HI` with a constant), and 336 draws were left out. It is translated now, with a test.
-- Confirmed: some logos and rounded buttons are drawn as solid boxes that should be see-through. Unknown: why. A texture's fourth channel was
-  taken from the texture's own format and not from its view's; that is put right, but the game does not use textures that way, so it is not the cause.
-  The report now says what the fourth bytes hold, and `--look` says which draws make a given place of the picture, with what.
+- Confirmed (twenty-fifth start): the game went on through the choice of a league and a club, then crashed at 162 seconds, because its
+  thread for sound opened the console's Opus decoder (`hwopus`), which was missing. It is there now (`runtime/services/opus.cpp`, with
+  the host's libopus), and decodes test packets with several streams. The report says whether the game's packets come out as they were made.
+- Confirmed: the solid boxes behind logos came from texture format 0x9A, taken for one without a fourth channel. The textures
+  hold the outline of the logo there. Put right, with a test; not seen in the game yet.
+- Unknown: what comes after the choice of a club.
 - Unknown: why the pages of the user agreement are slower.
 
 Next: start the game with `tests/game/start_game.py --press=...` ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes

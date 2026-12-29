@@ -7,6 +7,7 @@ generated/<folder>/start-report.txt: names of functions and services, addresses 
 game shows are in generated/<folder>/pictures, all of them small on one sheet, sheet.png.
 """
 import argparse
+import ctypes
 import json
 import os
 import platform
@@ -89,6 +90,10 @@ def main():
         sys.exit(f'{len(missing) or "All"} compiled files are missing. Run tests/game/run_game.py first.')
     if not os.path.isfile('/usr/include/vulkan/vulkan.h'):
         sys.exit('Vulkan is missing. In the container: apt install -y libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers glslang-tools spirv-tools')
+    try:
+        ctypes.CDLL('libopus.so.0')
+    except OSError:
+        sys.exit('The sound decoder is missing. In the container: apt install -y libopus0')
     run_game.say('1/3 Building the runtime')
     host = runtime_build.build(os.path.join(out, 'runtime'))
     run_game.say('2/3 Linking it with the game (this can take a minute)')
