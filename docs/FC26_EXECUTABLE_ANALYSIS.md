@@ -133,15 +133,20 @@ Second run, the same day. Confirmed:
   12,137 of the others need real arguments, 665 make a system call or trap, 25 run too long.
 - The three modules load and link with no unresolved import. Two thread-local descriptors are not handled yet.
 - Translating takes 81 seconds, compiling 24 minutes; 914 MB of program.
-- 23 of the 3,773 files of `main` do not compile: clang 18.1 itself crashes (code 139) with 26.7 GB of memory free, also when run
-  alone. Their functions were replaced by ones that stop the program, so they are not translated yet.
+- 23 of the 3,773 files of `main` did not compile: clang 18.1 itself crashed (code 139) with 26.7 GB of memory free.
 
-Lack of memory, the cause assumed after the first run, is ruled out for these. The real cause is unknown. The check now records where
-the compiler crashes, then tries 1 GB of stack, then no optimisation, and reports which one worked.
+Third run, the same day. Confirmed:
+
+- All files compile. The 23 needed `-O0`; a 1 GB stack did not help. 1,074 MB of program. Again 19,461 of 19,461 runs equal.
+- The crash is inside clang, in the steps that assign registers: 18 times in the machine instruction scheduler, 4 times in the greedy
+  register allocator, once in the register coalescer. Neither memory nor stack is the cause.
+
+Unknown: what in those 23 functions sets it off; no library reproduces it. The files run slower than the rest, which matters
+only if one of them turns out to be hot. To be looked at again with a profile, or with a newer clang.
 
 ## Still open, and what answers it
 
 1. The exact list of NVN functions in use: a third run of `exefs_report.py`. Useful before milestone 4, not needed sooner.
 2. Which shader stages are in use, and the shaders themselves: the renderer running, or a study of the Frostbite data.
 3. Whether the ExeFS comes from the card or from the update. The RomFS must be from the same one.
-4. Why clang crashes on 23 files: the next run.
+4. Whether the 5 untranslated instructions can be reached, and how much memory translating takes: the next run reports both.

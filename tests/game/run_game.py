@@ -68,6 +68,10 @@ def memory_gb():
         return int(re.search(r'MemAvailable:\s+(\d+)', f.read()).group(1)) / 1e6
 
 
+def peak_gb(who):
+    return resource.getrusage(who).ru_maxrss / 1e6  # (of the children: the largest one)
+
+
 def check_machine(out, bytes_in):
     problems = []
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':
@@ -272,6 +276,8 @@ class Original:
         mu.hook_add(uc.UC_HOOK_MEM_WRITE, self._write)
         mu.hook_add(uc.UC_HOOK_INTR, self._trap)
         self.states = make_states()
+        self.blocks, self.covered = set(), set()  # (start, size) of the code run: in this run, and in all comparable runs
+        mu.hook_add(uc.UC_HOOK_BLOCK, lambda _mu, at, size, _u: self.blocks.add((at, size)))
 
     def _write(self, _mu, _type, at, size, _value, _user):
         if not STACK - STACK_SIZE <= at < STACK + 0x2000:
@@ -300,6 +306,7 @@ class Original:
         for r, val in ((A.UC_ARM64_REG_SP, sp), (A.UC_ARM64_REG_NZCV, 0), (A.UC_ARM64_REG_FPCR, 0), (A.UC_ARM64_REG_FPSR, 0)):
             mu.reg_write(r, val)
         self.log, self.stop = {}, None
+        self.blocks.clear()
         try:
             mu.emu_start(entry, RETURN, count=STEPS)
             if not self.stop and mu.reg_read(A.UC_ARM64_REG_PC) != RETURN:
@@ -309,6 +316,7 @@ class Original:
         try:
             if self.stop:
                 return self.stop
+            self.covered |= self.blocks
             regs = pack_regs([mu.reg_read(r) for r in self.x], mu.reg_read(A.UC_ARM64_REG_SP), [mu.reg_read(r).to_bytes(16, 'little') for r in self.v])
             writes = b''.join(struct.pack('<2Q', a, n) + bytes(mu.mem_read(a, n)) for a, n in self.log)
             return struct.pack('<QII', entry, k, len(self.log)) + regs + writes
@@ -336,12 +344,13 @@ _original = None  # made once: the processes share its memory
 
 def _emulate(entries):
     jobs, skipped = [], Counter()
+    _original.covered.clear()
     for e in entries:
         got = [_original.run(e, k) for k in range(len(_original.states))]
         jobs += [j for j in got if isinstance(j, bytes)]
         if not any(isinstance(j, bytes) for j in got):
             skipped[got[0]] += 1
-    return jobs, skipped
+    return jobs, skipped, {a for at, size in _original.covered for a in range(at, at + size, 4)}
 
 
 def compare(host, paths, layout, folder, sample, jobs):
@@ -354,11 +363,12 @@ def compare(host, paths, layout, folder, sample, jobs):
     if sample < len(entries):
         entries = random.Random(26).sample(entries, sample)
     parts = [entries[i:i + 100] for i in range(0, len(entries), 100)]
-    cases, skipped, t0, shown = [], Counter(), time.time(), 0
+    cases, skipped, covered, t0, shown = [], Counter(), set(), time.time(), 0
     with multiprocessing.get_context('fork').Pool(min(jobs, 8)) as pool:
-        for i, (j, s) in enumerate(pool.imap(_emulate, parts), 1):
+        for i, (j, s, c) in enumerate(pool.imap(_emulate, parts), 1):
             cases += j
             skipped.update(s)
+            covered |= c
             if time.time() - t0 - shown > 15:
                 shown = time.time() - t0
                 say(f'  emulator: {i * 100} of {len(entries)} functions')
@@ -392,7 +402,7 @@ def compare(host, paths, layout, folder, sample, jobs):
                 continue
         failures.append({'function': hex(entry), 'state': state, 'what': (why or '') + text, '_words': words})
     return {'functions_tried': len(entries), 'functions_compared': len({struct.unpack_from('<Q', c)[0] for c in cases}),
-            'functions_not_comparable': dict(skipped), 'runs': len(cases) - clock, 'runs_equal': equal, 'runs_that_read_the_clock': clock,
+            'different_instructions_run': len(covered), 'functions_not_comparable': dict(skipped), 'runs': len(cases) - clock, 'runs_equal': equal, 'runs_that_read_the_clock': clock,
             'functions_that_differ': len({f['function'] for f in failures})}, failures
 
 
@@ -437,13 +447,15 @@ def main():
     t = time.time()
     layout = report['modules'] = generate.generate(out, modules, min(jobs, 4), log=lambda s: say('  ' + s))
     report['translate_seconds'] = round(time.time() - t)
+    report['translate_gb_at_most'] = round(peak_gb(resource.RUSAGE_SELF) + min(jobs, 4) * peak_gb(resource.RUSAGE_CHILDREN), 2)
     save()
 
     report['memory_gb_available'] = round(memory_gb(), 1)
     say(f'2/4 Compiling, {jobs} files at once. If you stop it, the same command goes on from there.')
     t = time.time()
     objects, compiled, cpu, failed, remedies = compile_all(out, jobs, [m[0] for m in modules], [os.path.join(HERE, 'compare.cpp'), os.path.join(ROOT, 'runtime', 'loader', 'module_loader.cpp')])
-    report['compile'] = {'files': compiled, 'seconds': round(time.time() - t), 'processor_seconds': cpu, 'failed': failed, 'needed_a_remedy': remedies}
+    report['compile'] = {'files': compiled, 'seconds': round(time.time() - t), 'processor_seconds': cpu, 'failed': failed, 'needed_a_remedy': remedies,
+                         'largest_process_gb': round(peak_gb(resource.RUSAGE_CHILDREN), 2)}
     save()
     if failed:
         say(f'  {len(failed)} files do not compile; going on without them')

@@ -70,6 +70,8 @@ class Module(gen.Module):
         self.words = n.words()
         self.lifter = Lifter(base, 'c')
         self.cache, self.stats, self.found_stats, self.tables, self.fallbacks = {}, Counter(), Counter(), {}, []
+        self.untranslated = []
+        self.missing = {}  # address of an instruction the lifter does not know: why
         self.code = jump_tables.Code(self.words, self.lo, self.data)
 
     def data(self, a, size):
@@ -155,6 +157,33 @@ class Module(gen.Module):
     def jump_table(self, br_pc, entry, end):
         return self.tables.get(br_pc)
 
+    def lift(self, a):
+        if a in self.cache:
+            return self.cache[a]
+        n = self.stats['unsupported']
+        ins = super().lift(a)
+        if self.stats['unsupported'] > n:
+            self.missing[a] = ins.code.partition('/* ')[2][:-3]
+        return ins
+
+    def reached(self, entry, end, tables):
+        """Addresses that the function can get to from its start. A call counts as returning, so this is rather too many."""
+        if 'all' in tables.values():
+            return range(entry, end, 4)
+        seen, todo = set(), [entry]
+        while todo:
+            a = todo.pop()
+            while entry <= a < end and a not in seen:
+                seen.add(a)
+                ins = self.lift(a)
+                if ins.kind in ('b', 'bcond'):
+                    todo.append(ins.target)
+                todo += tables.get(a, ())
+                if ins.kind in ('b', 'br', 'ret', 'trap'):
+                    break
+                a += 4
+        return seen
+
     def render(self, entry, end):
         first = (entry - self.lo) // 4
         for i, w in enumerate(self.words[first:(end - self.lo) // 4], first):
@@ -170,6 +199,10 @@ class Module(gen.Module):
             # Every instruction is a label here, all reachable from one switch. Optimising that takes clang minutes and gigabytes.
             lines[0] = '__attribute__((optnone, noinline)) ' + lines[0]
             self.fallbacks.append(entry)
+        here = [a for a in self.missing if entry <= a < end]
+        if here:
+            reached = self.reached(entry, end, tables)
+            self.untranslated += [{'at': hex(a), 'function': hex(entry), 'why': self.missing[a], 'reachable': a in reached} for a in here]
         if isinstance(tables, Resolved):
             lines = [x.replace('goto L_dispatch;', '__attribute__((musttail)) return rt_dispatch(c);') for x in lines]
         return lines, self._refs
@@ -204,6 +237,8 @@ def _file(task):
     m.cache.clear()
     m.stats.clear()
     m.fallbacks.clear()
+    m.missing.clear()
+    m.untranslated.clear()
     body, refs = [], set()
     for i in range(first, last):
         lines, r = m.render(order[i], order[i + 1] if i + 1 < len(order) else m.hi)
@@ -212,7 +247,7 @@ def _file(task):
     head = ['#include "cpu.h"', '#include "simd.h"', '#include "cpu_extra.h"'] + [f'void {gen.fname(r)}(Cpu *c);' for r in sorted(refs)]
     gen.write_if_changed(os.path.join(folder, f'{m.name}_{k:04d}.c'), '\n'.join(head + body) + '\n')
     m.stats.pop('br_dispatch', None), m.stats.pop('jumptables', None)
-    return dict(m.stats), list(m.fallbacks)
+    return dict(m.stats), list(m.fallbacks), list(m.untranslated)
 
 
 def table(m, order, folder):
@@ -231,25 +266,29 @@ def generate(folder, modules, jobs, base=BASE, log=print):
         m = Module(name, path, base)
         order = m.functions()
         tasks = list(enumerate(cut(order, m.hi)))
-        stats, fallbacks = Counter(m.found_stats), []
+        stats, fallbacks, untranslated = Counter(m.found_stats), [], []
         _job = (m, order, folder)
         fork = sys.platform.startswith('linux')
         if jobs > 1 and len(tasks) > 1:
             with multiprocessing.get_context('fork' if fork else 'spawn').Pool(min(jobs, len(tasks)), _start,
                                                                               (name, path, base, order, m.tables, folder)) as pool:
-                for s, f in pool.imap_unordered(_file, tasks, 4):
+                for s, f, u in pool.imap_unordered(_file, tasks, 4):
                     stats.update(s)
                     fallbacks += f
+                    untranslated += u
         else:
             for t in tasks:
-                s, f = _file(t)
+                s, f, u = _file(t)
                 stats.update(s)
                 fallbacks += f
+                untranslated += u
         table(m, order, folder)
         made |= {f'{name}_{k:04d}.c' for k, _r in tasks} | {f'{name}_table.c'}
         size = m.nso.size + 0xFFF & ~0xFFF
         out.append({'name': name, 'build_id': m.nso.build_id, 'base': base, 'size': size, 'functions': len(order),
-                    'files': len(tasks), 'stats': dict(stats), 'slow_functions': [hex(a) for a in sorted(fallbacks)]})
+                    'files': len(tasks), 'stats': dict(stats), 'slow_functions': [hex(a) for a in sorted(fallbacks)],
+                    'untranslated_reachable': sum(u['reachable'] for u in untranslated),
+                    'untranslated': sorted(untranslated, key=lambda u: (not u['reachable'], u['at']))[:50]})
         log(f"{name}: at {base:#x}, {len(order)} functions, {len(tasks)} files, {dict(stats)}, {time.time() - t0:.0f} s")
         base = (base + size + 2 * ALIGN - 1) & ~(ALIGN - 1)  # (at least one unmapped page between modules)
         _job = None
