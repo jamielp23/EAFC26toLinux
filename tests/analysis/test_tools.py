@@ -18,7 +18,7 @@ import exefs_report  # noqa: E402
 import inventory  # noqa: E402
 import npdm  # noqa: E402
 import romfs_report  # noqa: E402
-from elf2nso import convert  # noqa: E402
+from elf2nso import convert, to_nro  # noqa: E402
 from nso_image import ElfImage, NroImage, NsoError, NsoImage, lz4_block, open_module  # noqa: E402
 
 GUEST = r'''
@@ -78,17 +78,6 @@ def renderer(folder, *flags):
         return f.read()
 
 
-def nro(nso):
-    """The same module as an NRO: the flat image behind a 0x80-byte header."""
-    end = sum(nso.segments['data'])
-    b = bytearray(nso.image[:end])
-    b[0x10:0x18] = b'NRO0' + bytes(4)
-    struct.pack_into('<II6I', b, 0x18, end, 0, *(v for k in ('text', 'rodata', 'data') for v in nso.segments[k]))
-    struct.pack_into('<I', b, 0x38, nso.bss)
-    b[0x40:0x60] = bytes(range(32))
-    return bytes(b)
-
-
 def pfs0(files):
     names, table, data, strings = [], b'', b'', b''
     for name, body in files:
@@ -140,7 +129,7 @@ class Modules(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 elf = renderer(d, *flags)
             a = open_module(convert(elf))
-            b, c = open_module(nro(a)), open_module(elf)
+            b, c = open_module(to_nro(convert(elf))), open_module(elf)
             self.assertEqual([type(x) for x in (a, b, c)], [NsoImage, NroImage, ElfImage])
             self.assertEqual(b.syms, a.syms)
             self.assertEqual(c.syms, a.syms)
@@ -148,12 +137,25 @@ class Modules(unittest.TestCase):
             self.assertIn('hidden', [s[0] for s in c.static_syms])
             words, lo = c.words(), c.segments['text'][0]
             pairs = list(code_scan.address_pairs(words, lo))
-            names, used = code_scan.nvn_use(c, words, lo, pairs)
+            starts = set().union(*code_scan.function_starts(words, lo, c.pointers(), pairs)[:3], (x[3] for x in c.syms))
+            names, used = code_scan.nvn_use(c, words, lo, starts)
             self.assertEqual(names, ['nvnCommandBufferSetPatchSize', 'nvnDeviceNeverCalled', 'nvnQueueSubmitCommands'])
             self.assertEqual(used, ['nvnCommandBufferSetPatchSize', 'nvnQueueSubmitCommands'])
             hidden = next(s[3] for s in c.static_syms if s[0] == 'hidden')
             self.assertIn(hidden, code_scan.function_starts(words, lo, c.pointers(), pairs)[0])
         self.assertIsNone(open_module(b'junk' * 100))
+
+    def test_one_base_for_several_function_pointers(self):
+        class Fake:
+            syms, relocs, relr = [(f'_ZN3nvn9pfncpp_nvn{x}E', 1, 1, 0x5000 + i * 8, 8) for i, x in enumerate('ABCDEF')], [], []
+        words = [0x90000028] + [0xD503201F] * 20        # adrp x8, 4 pages on; nops
+        words += [0xF9400109, 0xF900050A,               # ldr x9, [x8]; str x10, [x8, #8]
+                  0xF940090B,                           # ldr x11, [x8, #16]
+                  0xAA0803F3, 0xD63F0120, 0xF9400E6C,   # mov x19, x8; blr x9; ldr x12, [x19, #24]
+                  0xF940110D,                           # ldr x13, [x8, #32]: x8 did not survive the call
+                  0xD65F03C0, 0xF9401668]               # ret; next function: ldr x8, [x19, #40]
+        starts = {0x1000, 0x1000 + (len(words) - 1) * 4}
+        self.assertEqual(code_scan.nvn_use(Fake, words, 0x1000, starts)[1], ['nvnA', 'nvnC', 'nvnD'])
 
     def test_jump_table(self):
         with tempfile.TemporaryDirectory() as d:
@@ -164,7 +166,7 @@ class Modules(unittest.TestCase):
     def test_modules_in_the_romfs(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as exefs, tempfile.TemporaryDirectory() as romfs:
             elf = renderer(d)
-            module = nro(open_module(convert(elf)))
+            module = to_nro(convert(elf))
             with open(os.path.join(exefs, 'main'), 'wb') as f:
                 f.write(guest(d))
             nrr = bytearray(0x370)

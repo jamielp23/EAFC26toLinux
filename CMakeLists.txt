@@ -1,0 +1,24 @@
+# The runtime and its tests. The tools and the generator are Python and need no build.
+#   cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && cmake --build build && ctest --test-dir build
+cmake_minimum_required(VERSION 3.22)
+project(EAFC26toLinux CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+add_library(module_loader STATIC runtime/loader/module_loader.cpp)
+target_include_directories(module_loader PUBLIC runtime/loader)
+target_compile_options(module_loader PRIVATE -Wall -Wextra)
+
+enable_testing()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)  # with the packages lz4, capstone and unicorn
+foreach(test analysis recompiler)
+  add_test(NAME unit_${test} COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests/${test} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endforeach()
+add_test(NAME two_modules COMMAND ${Python3_EXECUTABLE} tests/recompiler/run_modules.py --build ${CMAKE_BINARY_DIR}/two_modules
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+add_test(NAME end_to_end COMMAND ${Python3_EXECUTABLE} tests/recompiler/run_e2e.py --build ${CMAKE_BINARY_DIR}/end_to_end
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

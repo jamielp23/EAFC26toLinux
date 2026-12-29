@@ -147,11 +147,11 @@ def instruction_profile(n, ref):
                      for k, v in (('called', calls), ('pointer_in_data', pointed - calls), ('address_in_code', taken - calls - pointed))}
     out['starts']['total'] = len(every)
     out['calls_leaving_the_text'] = outside
-    if fdes:
-        known = {a for a, _b in fdes}
+    known = {a for a, _b in fdes} | {x[3] for x in getattr(n, 'static_syms', []) if x[1] & 15 == 2 and x[2] and lo <= x[3]}
+    if known:
         out['starts']['described_functions_found'] = round(len(known & every) / len(known), 4)
     out['indirect_branches'] = code_scan.indirect_branches(words)
-    names, used = code_scan.nvn_use(n, words, lo, pairs)
+    names, used = code_scan.nvn_use(n, words, lo, every)
     if names:
         out['nvn_function_pointers'], out['nvn_used'] = len(names), used
     return out
@@ -248,10 +248,11 @@ def build(folder, ref, romfs=None):
     provided = {s[0] for n in images.values() for s in n.exports()}
     out['unresolved_imports'] = sorted({s[0] for n in images.values() for s in n.imports()
                                         if s[0] not in provided and s[1] >> 4 != 2})
-    # The pointers that code really loads, where the module shows them; else every NVN name in its data, which is too many
+    # The pointers that code really loads, where the modules show them; else every NVN name in their data, which is too many
+    shown = any('nvn_used' in m['code'] for m in out['modules'].values())
     wanted = set()
     for m in out['modules'].values():
-        wanted |= set(m['code']['nvn_used'] if 'nvn_used' in m['code'] else m['nvn_names'])
+        wanted |= set(m['code'].get('nvn_used', []) if shown else m['nvn_names'])
     if ref['nvn']:
         out['nvn_against_lasrecomp'] = {
             'wanted_by_game': len(wanted), 'implemented': len([x for x in wanted if ref['nvn'].get(x) == 'implemented']),

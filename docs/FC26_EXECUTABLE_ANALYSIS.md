@@ -1,7 +1,7 @@
 # EA SPORTS FC 26 executable analysis
 
-29 December 2026. Based on two reports that the owner of the game made from their own extracted copy with
-`exefs_report.py` and `romfs_report.py`. The reports hold counts, sizes, hashes and SDK symbol names. Nobody but the owner
+29 December 2026. Based on three reports that the owner of the game made from their own extracted copy with
+`exefs_report.py` (twice) and `romfs_report.py`. The reports hold counts, sizes, hashes and SDK symbol names. Nobody but the owner
 has handled the game's files.
 
 Legend: **Confirmed** = read from the files. **Probable** = inferred, with the reason given. **Unknown** = open.
@@ -12,7 +12,9 @@ Legend: **Confirmed** = read from the files. **Probable** = inferred, with the r
 - It reaches the system through Nintendo's SDK by name. That is the cut LASRecomp's method needs.
 - Rendering sits in a module of its own, loaded from the RomFS.
 - No run-time code generation. No C++ exceptions imported.
-- `main` has almost no frame descriptions, so its functions have to be found another way.
+- `main` has almost no frame descriptions, but 260,538 function starts can be found without them.
+- No instruction newer than the original Switch's CPU anywhere in `main`.
+- The renderer comes with a second copy that still has its symbols.
 
 ## Identity
 
@@ -22,9 +24,9 @@ Legend: **Confirmed** = read from the files. **Probable** = inferred, with the r
 | Build ID of `main` | `c4d335206d970e7386747a27f650d905` | Confirmed |
 | Nintendo SDK | 19.3.3, 64-bit, with NVN | Confirmed |
 | Files undamaged | All segment hashes of `main`, `rtld` and `sdk` match | Confirmed |
-| Made for the original Switch | The SDK carries NVN 19.3.3, its 32,095 described functions use no ARMv8.1+ instruction, and the size fits the Switch listing, not the Switch 2 one | Probable |
+| Made for the original Switch | All 44,163,144 instruction words of `main` were scanned: none is from ARMv8.1 or later | Confirmed |
 | Full game, not only the card's limited version | RomFS of 37.8 GB (35.2 GiB) against [35.4 GB listed by Nintendo](https://ec.nintendo.com/AU/en/titles/70010000091348) | Probable |
-| ExeFS and RomFS are the same version | | Unknown |
+| ExeFS and RomFS are the same version | The renderer in the RomFS has the name `main` asks for, and every import resolves between the two. A mix of card and update could still pass that | Probable |
 
 ## Modules
 
@@ -33,26 +35,31 @@ Legend: **Confirmed** = read from the files. **Probable** = inferred, with the r
 | `main` | ExeFS | 176.7 MB | 10.6 MB | 26.2 MB | 768 | 50 | 1,184,959 |
 | `sdk` | ExeFS | 6.6 MB | 5.2 MB | 1.2 MB | 8 | 22,998 | 14,682 |
 | `rtld` | ExeFS | 8 KB | 4 KB | 8 KB | 2 | 0 | 39 |
-| one `.nro` | RomFS | 0.96 MB file | | | | | Not read yet |
-| one `.nrs` | RomFS | 11.9 MB file, an ELF | | | | | Not read yet |
+| `Engine.Render.Core2.PlatformNvn.nro` | RomFS | 0.72 MB | 0.20 MB | 0.09 MB | 82 | 559 | 3,498 |
 
 - There is no `subsdk` module. `main` names the renderer as a library it needs:
   `RenderCore2/nx-arm64-clang-retail/bin/Engine.Render.Core2.PlatformNvn.nrs`. Confirmed.
-- The `.nro` is that renderer, and the `.nrs` is the same module before conversion. Probable: there is one of each, and the
-  names match. If the `.nrs` still has its symbol table, it will help a great deal.
-- One `.nrr` file lists the modules the game may load, so the set is fixed and can be recompiled in advance. Confirmed that it exists;
-  its contents are not read yet.
+- The `.nro` is that renderer. The 11.9 MB `.nrs` next to it is the same module (same build ID) as an ELF file that still has its
+  symbols: 6,892 of them, 1,992 for functions. Confirmed. The names make the most important module readable.
+- The one `.nrr` file, which lists the modules the game may load, holds a single entry: the renderer's hash. So the set is
+  fixed and can be recompiled in advance. Confirmed.
+- Every import of every module is exported by another. Confirmed.
+- The renderer has 2 thread-local descriptors (TLSDESC), a relocation LASRecomp does not handle. Confirmed.
 
 ## Code
 
 | Question | Finding | Class |
 |---|---|---|
 | Can it be read? | Yes. Hashes match, about 1.2 million pointers decode, and `main` as a whole compresses to 56%, which encrypted code would not | Probable |
-| Function descriptions | 400, for 0.3% of `main`. 197,823 more addresses in the code are pointed at from data | Confirmed |
+| Function descriptions | 400, for 0.3% of `main` | Confirmed |
+| Functions found without them | 260,538 starts: 191,170 pointed at from data, 58,423 called, 10,945 addressed in code. 99.8% directly follow the end of another function. Of the 400 described ones, 84% were found, before following branches | Confirmed |
 | Run-time code generation | None. The process may not call `CreateCodeMemory`, `ControlCodeMemory`, `SetProcessMemoryPermission` or `MapProcessCodeMemory`, has no `jit:u` access and imports no `nn::jit`. `sdk` contains a wrapper for the first, which the process has no permission to use | Confirmed |
 | C++ exceptions | `main` imports no throw, catch or unwind function | Confirmed |
 | `setjmp` / `longjmp` | Imported by `main`. LASRecomp has no replacement for them | Confirmed |
-| ARMv8.1+ instructions in `main` | None among the 0.3% that the first scan covered | Unknown for the rest |
+| ARMv8.1+ instructions in `main` | None | Confirmed |
+| Words LASRecomp cannot translate | 184,593 (0.42%): 183,196 are padding or data, 1,395 are 128-bit exclusive pairs (`LDXP` / `STXP`), 2 are odd encodings to look at | Confirmed |
+| Atomics | 389,127 exclusive loads and stores, 73,985 barriers. `main` makes no system call itself | Confirmed |
+| Indirect branches | 27,304 calls through a pointer in tail position, 7,909 jump tables (5,253 with 8-bit entries, 1,739 with 16, 394 with 32, 523 with 64), 715 import stubs, 680 not recognised by the scan | Confirmed |
 
 ## What `main` asks of the system
 
@@ -73,6 +80,17 @@ Of its 768 imports, 9 are not in `sdk`. All 9 are NVN function pointers, so they
 The process may open 49 services. 36 of those are not in LASRecomp, but permission is not use: many are never opened,
 and some, such as `vi:u` and `nvdrv`, LASRecomp replaces one level higher.
 
+## What the renderer asks of NVN
+
+- Its strings name **536** NVN functions. That is the most it can use. LASRecomp knows 513 of them; the other 23 are mainly
+  deferred binding (6), checkpoints (8) and a few queries. Confirmed.
+- It was seen to use 223, and `main` 9. **These counts are too low**: the scan missed uses where several function pointers
+  share one base register, `nvnQueueSubmitCommands` among them. The tool is fixed; the reports were made before that.
+- LASRecomp has an entry for every function seen in use, but 26 of the entries do nothing. Most are clean-up and debug labels. The ones
+  that can matter: conservative rasterisation, depth clamp, patch size, stencil cull criteria, sample locations and
+  invalidating mapped memory.
+- Setting the patch size suggests tessellation. Whether the game draws with it is Unknown.
+
 ## Engine and data
 
 **Frostbite: Confirmed.** 223 `.toc` files all start with Frostbite's `00 D1 CE 01`, 72 `.cas` files hold 37.7 of the 37.8 GB,
@@ -87,7 +105,7 @@ There is no Nintendo shader container (`.bfsha`) as a file. The shaders are ther
 |---|---|---|---|
 | Code in `main` | about 21 MB | 176.7 MB | 8 times the build work |
 | Image of `main` | 29 MB | 204 MiB | Does not fit LASRecomp's 64 MB window |
-| Function descriptions | Yes, its generator depends on them | 0.3% | New function discovery |
+| Function descriptions | Yes | 0.3% | Functions must be found from calls, pointers and branches |
 | Relocations | Plain | Packed (RELR) | LASRecomp ignores these without a word |
 | Modules recompiled | 2 | 3 | Loader for any number, plus `nn::ro` |
 | NVN | Called from `main` | In its own module | Cleaner than Link's Awakening |
@@ -101,14 +119,7 @@ The Link's Awakening column comes from LASRecomp's source, not from the game's f
 
 ## Still open, and what answers it
 
-A second run of the improved `exefs_report.py` answers all but the last:
-
-1. ARMv8.1+ instructions anywhere in `main`.
-2. How many functions can be found, and what the indirect branches are.
-3. Which NVN functions the renderer really calls, and which of them LASRecomp lacks.
-4. Whether the `.nrs` still has symbols.
-5. Shader stages in use. Needs the renderer running, or a study of the Frostbite data.
-
-```bash
-python3 tools/analysis/exefs_report.py <fc26>/exefs --romfs <fc26>/romfs --json fc26-exefs-2.json
-```
+1. The exact list of NVN functions in use: a third run of `exefs_report.py`. Useful before milestone 4, not needed sooner.
+2. Which shader stages are in use, and the shaders themselves: the renderer running, or a study of the Frostbite data.
+3. Whether the ExeFS comes from the card or from the update. The RomFS must be from the same one.
+4. The 680 unrecognised indirect branches: a run of the generator, which analyses them more thoroughly than the scan.

@@ -99,34 +99,69 @@ def in_code(words, hits, junk, reach=4):
     return [i for i in hits if not any(words[j] in junk for j in range(max(0, i - reach), min(n, i + reach + 1)) if j != i)]
 
 
-def nvn_use(n, words, lo, pairs):
-    """NVN functions whose pointer the code loads. The C++ NVN header keeps one variable per function,
-    pfncpp_nvnXxx: the start-up code stores into all of them, so only the loads tell what is really called."""
+def written(w):
+    """The general register an instruction may write, or None (a guess that errs towards "it writes")."""
+    if w >> 25 & 7 in (4, 6):  # loads and stores
+        if w >> 26 & 1 or not w >> 22 & 1:  # of vector registers; stores
+            return None
+    elif w >> 26 & 7 == 7 or w >> 26 & 7 == 5:  # vector arithmetic, branches
+        return None
+    return w & 31
+
+
+def nvn_use(n, words, lo, starts):
+    """NVN functions whose pointer the code loads: (all names, used names).
+
+    The C++ NVN header keeps one variable per function, pfncpp_nvnXxx. The start-up code stores into all of them, so only
+    the loads tell what is really called. Addresses are followed through registers from one function start to the next."""
     where = {}
     for s in list(getattr(n, 'static_syms', [])) + n.syms:
         k = s[0].find('pfncpp_nvn')
         if k >= 0:
             name = s[0][k + 7:]
             where.setdefault(name[:-1] if s[0].startswith('_ZN') and name.endswith('E') else name, s[3])
+    if not where:
+        return [], []
     variables = {v: k for k, v in where.items() if v}
     got = {at: n.syms[sym][0] for at, typ, sym, _a in n.relocs if typ in (257, 1025) and 'pfncpp_nvn' in n.syms[sym][0]}
     got = {at: s[s.find('pfncpp_nvn') + 7:-1 if s.startswith('_ZN') else None] for at, s in got.items()}
     for at in n.relr:  # hidden variables are reached through a relative GOT entry, if at all
         if n.u64(at) in variables:
             got[at] = variables[n.u64(at)]
-    used = set()
-    for i, reg, a, load in pairs:
-        if load and a in variables:
-            used.add(variables[a])
+    used, known, starts = set(), {}, set(starts)  # known: register -> address, or the name of the variable it points at
+    for i, w in enumerate(words):
+        if lo + i * 4 in starts:
+            known = {}
+        if w & 0x9F000000 == 0x90000000:  # adrp
+            known[w & 31] = (lo + i * 4 & ~0xFFF) + (sext((w >> 5 & 0x7FFFF) << 2 | w >> 29 & 3, 21) << 12)
             continue
-        name = got.get(a) if load else variables.get(a)
-        if not name:
+        if not known:
             continue
-        for j in range(i + 1, min(i + 65, len(words))):
-            x = words[j]
-            if x & 0xFFFFFFE0 == 0xF9400000 | reg << 5:  # ldr xt, [reg]
-                used.add(name)
-                break
-            if x & 0xFFFFFFE0 == 0xF9000000 | reg << 5 or x & 0xFFFFFC1F == 0xD65F0000:  # str xt, [reg]; ret
-                break
+        rn, rd = w >> 5 & 31, w & 31
+        if w & 0xFF800000 == 0x91000000 and isinstance(known.get(rn), int):  # add xd, xn, #imm
+            known[rd] = known[rn] + ((w >> 10 & 0xFFF) << (12 if w >> 22 & 1 else 0))
+            continue
+        if w & 0xFFE0FFE0 == 0xAA0003E0 and w >> 16 & 31 in known:  # mov xd, xm
+            known[rd] = known[w >> 16 & 31]
+            continue
+        if w & 0xFFC00000 == 0xF9400000 and rn in known:  # ldr xt, [xn, #imm]
+            base, off = known[rn], (w >> 10 & 0xFFF) * 8
+            known.pop(rd, None)
+            if isinstance(base, str):
+                if not off:
+                    used.add(base)
+            elif base + off in variables:
+                used.add(variables[base + off])
+            elif base + off in got:
+                known[rd] = got[base + off]
+            continue
+        if w & 0xFFC00000 == 0xA9400000 and isinstance(known.get(rn), int):  # ldp xt, xu, [xn, #imm]
+            at = known[rn] + sext(w >> 15 & 127, 7) * 8
+            used |= {variables[x] for x in (at, at + 8) if x in variables}
+            known.pop(rd, None), known.pop(w >> 10 & 31, None)
+            continue
+        if w >> 26 == 0x25 or w & 0xFFFFFC1F == 0xD63F0000:  # a call: only x19 to x29 survive
+            known = {r: v for r, v in known.items() if 19 <= r <= 29}
+            continue
+        known.pop(written(w), None)
     return sorted(where.keys() | set(got.values())), sorted(used)

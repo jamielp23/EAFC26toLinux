@@ -3,8 +3,9 @@
 Can the Nintendo Switch version of EA SPORTS FC 26 be recompiled into a native x86-64 Linux program, with the Steam Deck as
 the main target?
 
-**Status: research. There is no playable program, and it is not yet known whether one is possible.** The method has been tested
-on other code, and a first look at the game's executable found nothing that rules it out. Start with the
+**Status: early development. There is no playable program, and it is not yet known whether one is possible.** A scan of the whole
+executable found nothing that rules it out. The recompiler and the module loader work on test programs; the game's own code has not
+been through them yet. Start with the
 [feasibility report](docs/FC26_FEASIBILITY_REPORT.md), then the [roadmap](docs/ROADMAP.md).
 
 | Document | Contents |
@@ -27,18 +28,20 @@ No game file belongs in this repository: not the NSPs, nothing extracted from th
 | `tools/analysis/exefs_report.py` | Profiles an extracted ExeFS, and modules in the RomFS, and lists the gaps against LASRecomp |
 | `tools/analysis/romfs_report.py` | Profiles asset types |
 
+## Recompiler and runtime
+
+| Part | Use |
+|---|---|
+| `recompiler/generate.py` | Translates any number of modules to C, using LASRecomp's instruction lifter |
+| `recompiler/jump_tables.py` | Finds the targets of computed jumps |
+| `runtime/loader/` | Loads and links the modules at run time (C++20) |
+
 ## Tests
 
-Tool tests need clang and lld:
+On x86-64 Linux with AVX2, with clang, lld, CMake, Ninja and the Python packages `lz4`, `capstone` and `unicorn`:
 
 ```bash
-python3 -m unittest discover -s tests/analysis
-```
-
-The end-to-end recompiler test also needs the packages `lz4`, `capstone` and `unicorn`, on x86-64 Linux with AVX2:
-
-```bash
-python3 tests/recompiler/run_e2e.py
+cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ && cmake --build build && ctest --test-dir build -j4 --output-on-failure
 ```
 
 ## Licences

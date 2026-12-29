@@ -91,6 +91,23 @@ def convert(elf, compress=False):
     return bytes(hdr) + b''.join(stored)
 
 
+def to_nro(nso):
+    """The same module as an NRO: the flat image behind a 0x80-byte header. `nso` is an uncompressed NSO file."""
+    parts, end = [], 0
+    for i in range(3):
+        at, off, size = struct.unpack_from('<III', nso, 0x10 + i * 0x10)
+        parts.append((off, size, nso[at:at + size]))
+        end = max(end, off + size)
+    b = bytearray(end)
+    for off, _size, data in parts:
+        b[off:off + len(data)] = data
+    b[0x10:0x18] = b'NRO0' + bytes(4)
+    struct.pack_into('<II6I', b, 0x18, end, 0, *(v for off, size, _d in parts for v in (off, size)))
+    b[0x38:0x3C] = nso[0x3C:0x40]
+    b[0x40:0x60] = nso[0x40:0x60]
+    return bytes(b)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('elf')

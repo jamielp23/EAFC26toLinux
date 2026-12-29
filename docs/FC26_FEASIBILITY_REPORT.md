@@ -4,15 +4,16 @@
 
 ## Verdict
 
-**Conditional go: nothing read from the game so far rules it out, and one check remains.** This is not a statement that the game
-will run. It means the method fits this executable, and that the known obstacles are engineering work, much of it large.
+**Go for the recompiler and runtime (milestones 2 and 3): every check that can be made on the files has passed or is manageable.**
+This is not a statement that the game will run. It means the method fits this executable, and that the known obstacles are
+engineering work, much of it large. Graphics (milestone 4) is the next point where the project can fail.
 
-- **In favour:** it uses Nintendo's SDK by name, generates no code at run time, imports no C++ exceptions, keeps rendering in one
+- **In favour:** all of its code is for the original Switch's CPU, it uses Nintendo's SDK by name, generates no code at run time, imports no C++ exceptions, keeps rendering in one
   small module and mixes its own audio.
 - **Against:** 8 times the code of Link's Awakening, almost no function descriptions, a Frostbite renderer whose
   demands are not known yet, and deep online integration.
-- **Remaining check:** the second scan of the executable (G1, G5).
-- **Shown to work here:** LASRecomp's recompiler gives results identical to an emulated Cortex-A57 on x86-64.
+- **Shown to work here, on our own test programs:** LASRecomp's recompiler gives results identical to an emulated Cortex-A57 on x86-64. So does
+  this project's generator with its own loader, on a program in two modules built like FC 26.
 - **Not shown:** that FC 26's modules load, that its shaders translate, that it starts, or how fast it would run.
 
 ## What was measured
@@ -66,26 +67,52 @@ LASRecomp's unmodified generator on open-source AArch64 libraries. Link's Awaken
 "~" values are extrapolated from a sample of the files: 1 in 12, 30 and 90. CPU time divides across cores.
 
 - **FC 26's `main` has 176.7 MB of code.** In proportion: about 14 GB of RAM to generate, 2.7 GB of C, 2.4 to 3.2 hours of
-  compile time on one core, and 0.7 to 0.9 GB of x86-64 code. Possible on a desktop. The generator has to work in
-  parts to be usable on a 16 GB machine.
+  compile time on one core, and 0.7 to 0.9 GB of x86-64 code. Possible on a desktop.
 - Code grows about 4 to 5 times, which will cost instruction cache on the Steam Deck.
 - LASRecomp's jump table recognition is fitted to its game's compiler. On OpenCV and LLVM it resolved 0 and 6 tables and used
   the slow fallback for 166 and 4,484. That is still correct, but it stops the compiler optimising those functions.
 
+This project's generator (`recompiler/generate.py`, which reuses LASRecomp's translation of each instruction) on the same libraries:
+
+| Code | Function starts, LASRecomp | Ours | Really described | Tables resolved | Time | Largest process |
+|---|---|---|---|---|---|---|
+| 28 MB (OpenCV) | 40,623 | 37,934 | 37,207 | 77 of 77 | about the same | 0.24 GB (was 2.3) |
+| 78 MB (LLVM) | 248,001 | 119,879 | 119,541 | 2,249 of 2,300 | 52 s, 3 processes | 0.76 GB (was 6.2) |
+
+- Fewer false starts matter: each one cuts a function in two, which costs speed. LASRecomp's came from table addresses and data
+  taken for functions.
+- "Resolved" was tested, not only counted: in LLVM's 1,162 functions whose tables are all resolved, following the branches and tables reaches every
+  instruction. A table read too short would leave some out. (OpenCV cannot be tested this way: its exception handlers are
+  not reached by branches.)
+- Where a bounds check was not found (1,099 of LLVM's), a table is read until its first impossible entry. That can add targets, not lose them.
+
 ### 4. Finding functions without descriptions
 
-FC 26's `main` describes only 400 functions. `tools/analysis/code_scan.py` finds starts from calls, pointers in data and addresses
-formed in code. On libraries where the true list is known, ignoring that list:
+FC 26's `main` describes only 400 functions. The generator finds the rest from calls, pointers in data, addresses formed in code,
+and branches and tables that leave a function. On libraries where the true list is known, with that list hidden:
 
-| Code | Described functions found | Finds that follow the end of another function |
-|---|---|---|
-| OpenCV (C++) | 97% | 97% |
-| FFmpeg (C) | 94% | 98% |
-| LLVM (C++) | 87% | 94% |
-| OpenSSL (much hand-written assembly) | 64% | 99.6% |
+| Code | Described functions found | Missed | Of those, any code that could refer to them |
+|---|---|---|---|
+| OpenCV (C++) | 99.96% | 16 | at most 4 |
+| FFmpeg (C) | 99.8% | 14 | 0 |
+| OpenSSL (much hand-written assembly) | 99.2% | 48 | 0 |
+| LLVM (C++) | 91.3% | 10,381 | at most 162 |
 
-Following branches out of known functions, which this count leaves out, should reach more; that is not measured yet. What is still missed would stop the
-program at run time and has to be added to a list.
+The last column is a deliberately loose test: any page address and any offset in the same function count as a reference. So nearly all
+that is missed is dead code, and LLVM simply carries much of it. A function missed by mistake would stop the program at run time with its
+address, and would have to be added to a list.
+
+### 5. Loading several modules
+
+`tests/recompiler/run_modules.py`: a main program (compressed NSO) and a renderer (NRO) without function descriptions, with packed
+relocations, calling each other through imports, exported variables and callbacks, with 128-bit atomics and two kinds of jump table.
+Generated by our generator, loaded and linked by `runtime/loader`.
+
+| Check | Result |
+|---|---|
+| Results equal to the original on an emulated Cortex-A57 | 20 of 20 |
+| Wrong, cut or damaged files refused with a reason | 8 of 8 |
+| Randomly damaged files, 6,000: loaded or refused, never a crash | passed, also with undefined-behaviour checks |
 
 ## Findings by topic
 
@@ -95,14 +122,14 @@ program at run time and has to be added to a list.
 | 2 | Engine | Frostbite | Confirmed |
 | 3 | Graphics API | NVN, through Frostbite's own `PlatformNvn` module | Confirmed |
 | 4 | Modules | `main` (176.7 MB of code), `sdk` (6.6 MB), `rtld`, and one module in the RomFS | Confirmed |
-| 5 | Instructions | `sdk` needs only ARMv8.0-A with crypto and CRC32, which the lifter covers but for one word | Confirmed for `sdk`, Unknown for `main` |
+| 5 | Instructions | ARMv8.0-A with crypto and CRC32 throughout. Beyond LASRecomp's lifter: 128-bit exclusive pairs, now added, and 2 odd words | Confirmed |
 | 6 | External dependencies | 768 imports, all from `sdk` except 9 from the renderer | Confirmed |
 | 7 | Asset formats | Frostbite `.toc` / `.cas`, 37.8 GB, read by the game's own code | Confirmed |
-| 8 | Graphics translation | Maxwell to SPIR-V exists for vertex, fragment and compute. NVN functions and shader stages in use | Unknown |
+| 8 | Graphics translation | Maxwell to SPIR-V exists for vertex, fragment and compute. At most 536 NVN functions, 513 of them known to LASRecomp. Shader stages in use: open | Unknown |
 | 9 | Audio | Finished PCM through `AudioOut`; Opus decoding | Confirmed |
 | 10 | Memory | About 3.2 GB for the guest and under 1 GB of generated code fit in 16 GB | Probable |
 | 11 | Threads | `nn::os` and pthreads with core masks; effect on timing | Unknown |
-| 12 | Recompilation compatibility | No blocker found; function discovery needed | Probable |
+| 12 | Recompilation compatibility | No blocker found in the whole executable | Probable |
 | 13 | Obstacles | Next section | |
 | 14 | Complexity | Very high | Probable |
 | 15 | Architecture | "The design", below | |
@@ -114,30 +141,31 @@ Details and evidence: [FC26_EXECUTABLE_ANALYSIS.md](FC26_EXECUTABLE_ANALYSIS.md)
 1. **Graphics.** A Frostbite renderer probably uses more compute, more pipeline states and more NVN than Link's Awakening. 87 of
    LASRecomp's 515 NVN functions do nothing, geometry and tessellation shaders are not built, and its ahead-of-time shader
    list relies on Nintendo's shader container, which FC 26 does not use. Stutter from shaders first seen in play is likely.
-2. **Finding every function.** See measurement 4. An unknown target of an indirect branch stops the program.
-3. **Online features.** Kick-Off works offline on the Switch, so the target is that and other offline modes. The runtime must report
+2. **Online features.** Kick-Off works offline on the Switch, so the target is that and other offline modes. The runtime must report
    "no connection" the way the console does. Online modes, and working around authentication, are outside this project.
-4. **SDK breadth.** Sockets, friends, shop, web pages, cache storage, hardware Opus and more, all absent from LASRecomp. Each needs an
+3. **SDK breadth.** Sockets, friends, shop, web pages, cache storage, hardware Opus and more, all absent from LASRecomp. Each needs an
    honest "not available" or a real implementation.
-5. **Build size.** See measurement 3.
-6. **Performance.** Unknown until measured. The slowdowns above are against a Zen 2 far faster per core than the Switch's
+4. **Build size.** See measurement 3.
+5. **Performance.** Unknown until measured. The slowdowns above are against a Zen 2 far faster per core than the Switch's
    1 GHz cores, so the Switch's own frame rate looks plausible and more does not follow. 60 FPS may also mean changing how the
    game steps its simulation, if that is tied to 30.
 
-C++ exceptions were on this list before the files were read. They are off it: `main` does not import them.
+Off this list since the files were read: C++ exceptions, which `main` does not import, and finding every function. An earlier version called
+the second a major obstacle because it took LASRecomp's generator to depend on descriptions. That was wrong: it finds functions by calls
+and branches too. What it lacked was packed relocations, and those are done.
 
 ## Go / no-go
 
 | Gate | Result | Evidence |
 |---|---|---|
-| G1. Built for the original Switch | **Go, to be confirmed** | NVN SDK, clean `sdk`, matching size. Most of `main` not scanned yet |
+| G1. Built for the original Switch | **Go** | No newer instruction in any of the 44 million words of `main` |
 | G2. No run-time code generation | **Go** | The process has no permission for it |
-| G3. Modules | **Rethink: manageable** | One module in the RomFS. Recompile it in advance and replace `nn::ro` |
+| G3. Modules | **Rethink: manageable** | One module in the RomFS, the only one the game may load. Recompile it in advance and replace `nn::ro` |
 | G4. SDK linked dynamically | **Go** | 768 imports by name |
-| G5. Code can be read | **Rethink: manageable** | Readable, but 0.3% of `main` is described |
+| G5. Code can be read | **Go** | 260,538 function starts found, 99.8% of them where another function ends |
 | G6. Offline modes | **Go** | Kick-Off works offline on the owner's Switch, as they reported on 29 December 2026. Other modes not checked |
 
-"Stop" would still be: G1 finding newer CPU instructions throughout `main`.
+No gate says "Stop".
 
 ## The design
 
@@ -145,11 +173,12 @@ Fork LASRecomp's design rather than start over:
 
 1. **Keep:** direct translation to C, guest addresses as host addresses, the cut at SDK functions, NVN replaced by name,
    Maxwell to SPIR-V.
-2. **Change first, because FC 26 cannot load without it:** packed relocations (1.2 million of them), an address layout with room for a
-   204 MiB module, any number of modules, `nn::ro`, function discovery, a generator that works in parts.
-3. **Change when the second scan calls for it:** missing NVN functions, `setjmp` / `longjmp`, general jump tables, exclusive pairs.
+2. **Change first, because FC 26 cannot load without it.** Done: packed relocations (1.2 million of them), an address layout with room
+   for a 204 MiB module, any number of modules, exclusive pairs, general jump tables, a generator that works in parts. To do: `nn::ro`,
+   thread-local descriptors, `setjmp` / `longjmp`.
+3. **Then:** the NVN functions that LASRecomp lacks or leaves empty.
 4. **Remove:** patches, randomizer, weather, recolouring and UI. These are the parts tied to Link's Awakening.
 5. **Add an intermediate representation only for speed**, after a correct baseline exists to compare with.
 
-**Recommendation:** run the second scan. If it does not say "Stop", start milestone 2 with the loader and
-function discovery, which can be tested without running the game.
+**Recommendation:** run the generator on the game's own modules, on the owner's computer, and compile the result. That ends milestone 2.
+Then go for the graphics proof early: it is the largest unknown left.
