@@ -12,6 +12,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 
 #include "../graphics/graphics.hpp"
 #include "core.hpp"
@@ -21,6 +22,10 @@ extern "C" {
 }
 
 extern "C" const char __executable_start;
+extern "C" {
+[[gnu::weak]] extern const uint64_t rt_more_count, rt_more_addrs[];
+[[gnu::weak]] extern const GuestFn rt_more_ptrs[];
+}
 namespace nx {
 Loader g_loader;
 
@@ -60,7 +65,7 @@ constexpr unsigned kHostCalls = 8;
 thread_local HostCall t_host[kHostCalls];
 thread_local unsigned t_host_count;
 
-GuestFn find(uint64_t a) {
+GuestFn found(uint64_t a) {
     for (uint64_t i = 0; i < rt_module_count; i++) {
         const RtModule &m = rt_modules[i];
         if (a - m.base >= m.size) continue;
@@ -68,6 +73,16 @@ GuestFn find(uint64_t a) {
         return p != e && *p == a ? m.fn_ptrs[p - m.fn_addrs] : nullptr;
     }
     return nullptr;
+}
+GuestFn find(uint64_t a) {
+    if (const GuestFn f = found(a)) return f;
+    if (!&rt_more_count) return nullptr;  // (recompiler/more_functions.py has not run)
+    const uint64_t *e = rt_more_addrs + rt_more_count, *p = std::lower_bound(rt_more_addrs, e, a);
+    if (p == e || *p != a) return nullptr;
+    static std::mutex one;
+    static std::set<uint64_t> said;
+    if (std::lock_guard l(one); said.insert(a).second && said.size() < 200) LOG("[more] %s was called: one of the functions found afterwards\n", describe(a).c_str());
+    return rt_more_ptrs[p - rt_more_addrs];
 }
 
 constexpr unsigned kCache = 4096;

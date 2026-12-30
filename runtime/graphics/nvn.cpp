@@ -303,6 +303,7 @@ template <int kWhat> void none(Cpu *c) {  // a list that the runtime leaves empt
 }
 
 // ---- running command lists
+std::atomic<uint64_t> g_counters[64];  // reports asked for, by kind
 std::atomic<uint64_t> g_most[4][6];  // the most places in use, by kind and stage
 void count_places(const CmdRec *r) {  // (stage, first, how many)
     const uint64_t *x = r->x;
@@ -332,6 +333,7 @@ void run_list(uint64_t at, int depth) {
                 for (uint64_t i = 0; i < x[0]; i++) run_list(reinterpret_cast<const uint64_t *>(r->extra)[i], depth + 1);
             break;
         case CMD_REPORT_COUNTER:  // (which, buffer): a value and the time, in the clock of the Switch's graphics processor (614.4 MHz)
+            g_counters[x[0] & 63]++;
             at_its_turn([x] { ST64(x[1], 0), ST64(x[1] + 8, uint64_t(static_cast<unsigned __int128>(plat_now_ns()) * 384 / 625)); });
             break;
         case CMD_SIGNAL_EVENT:  // (event, mode, place, flags, value), as far as is known: nothing public describes it
@@ -352,13 +354,31 @@ void run_list(uint64_t at, int depth) {
 // Pictures of the frames shown: the first one, and then one every so many seconds.
 std::string g_pictures;
 double g_every = 10;
+uint64_t g_story_from = 250;  // draws in a frame, from which on its story is of interest
 std::atomic<uint64_t> g_wanted{0};  // a picture at this time in any case
+bool save_picture(const std::string &name, uint32_t w, uint32_t h, const std::vector<uint8_t> &rgb) {
+    FILE *f = std::fopen((g_pictures + name).c_str(), "wb");
+    if (!f) return false;
+    std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+    std::fwrite(rgb.data(), 1, rgb.size(), f);
+    return !std::fclose(f);
+}
 void keep_picture(NvnTexture *t, uint64_t now) {  // (under the display's lock)
     static uint64_t next = 0;
     static unsigned n = 0;
     const uint64_t wanted = g_wanted;
     const bool asked = wanted && now >= wanted;
     vulkan_look(false);
+    // Frames with a scene in them: one is written down at the first chance, three more later on
+    static uint64_t draws = 0, next_story = 0;
+    static unsigned stories = 0;
+    std::vector<uint8_t> sheet;
+    uint32_t wide = 0, high = 0;
+    vulkan_story(false, sheet, wide, high);
+    if (!sheet.empty()) save_picture("/story-" + std::to_string(stories) + ".ppm", wide, high, sheet);
+    const uint64_t drawn = vulkan_draws() - draws;
+    draws += drawn;
+    if (!g_pictures.empty() && drawn >= g_story_from && now >= next_story && stories < 4) stories++, next_story = now + 100000000000, vulkan_story(true, sheet, wide, high);
     if (g_pictures.empty() || (now < next && !asked) || n >= 150) return;
     if (asked) g_wanted = 0;
     else next = now + uint64_t(g_every * 1e9);
@@ -366,11 +386,7 @@ void keep_picture(NvnTexture *t, uint64_t now) {  // (under the display's lock)
     if (!vulkan_picture(t, rgb)) return;
     char name[40];
     std::snprintf(name, sizeof name, "/frame-%06llu.ppm", (unsigned long long)g_frames.load() + 1);
-    if (FILE *f = std::fopen((g_pictures + name).c_str(), "wb")) {
-        std::fprintf(f, "P6\n%u %u\n255\n", t->width, t->height);
-        std::fwrite(rgb.data(), 1, rgb.size(), f);
-        std::fclose(f), n++;
-    }
+    n += save_picture(name, t->width, t->height, rgb);
     vulkan_look(true);  // (at the frame after it)
 }
 }  // namespace
@@ -405,6 +421,7 @@ uint64_t graphics_function(std::string_view s) {
 
 void graphics_folder(const char *folder) { shader_folder(folder); }
 void graphics_pictures(const char *folder, double every) { g_pictures = folder, g_every = every; }
+void graphics_story(uint64_t draws) { g_story_from = draws; }
 
 void graphics_picture_after(double seconds) { g_wanted = plat_now_ns() + uint64_t(seconds * 1e9); }
 
@@ -415,6 +432,9 @@ void graphics_report() {
     std::string s;
     for (const std::string &n : g_lacking) s += " " + n.substr(3);
     if (!s.empty()) LOG("[nvn]  %s\n", s.substr(0, 580).c_str());
+    s.clear();
+    for (size_t k = 0; k < 64; k++) if (g_counters[k]) s += " " + std::to_string(k) + " x" + std::to_string(g_counters[k]);
+    if (!s.empty()) LOG("[nvn] counters asked for, by kind (all answered with 0 and the time):%s\n", s.c_str());
     const uint64_t frames = g_frames;
     for (int k = 0; k < 4; k++)
         LOG("[nvn] places used for %s, by stage: %llu %llu %llu %llu %llu %llu\n", k == 0 ? "textures" : k == 1 ? "images" : k == 2 ? "storage buffers" : "uniform buffers", (unsigned long long)g_most[k][0],

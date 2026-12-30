@@ -114,6 +114,7 @@ int run(int argc, char **argv) {
         if (a.starts_with("--shaders=")) { graphics_folder(argv[i] + 10), draw.folder = std::string(argv[i] + 10) + "/compiled"; continue; }
         if (a.starts_with("--pictures=")) { pictures = argv[i] + 11; continue; }
         if (number("--every=", every)) continue;
+        if (uint64_t draws; number("--story=", draws)) { graphics_story(draws); continue; }
         if (a.starts_with("--press=")) {
             if (!controller_presses(argv[i] + 8)) throw LoadError(std::string(a) + ": want for example --press=30:A,45+10:PLUS");
             continue;

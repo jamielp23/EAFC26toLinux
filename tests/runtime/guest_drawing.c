@@ -271,6 +271,14 @@ static void drawing(void) {
     PIXEL(1, 32, 7, 2, 0xFFFF0017), PIXEL(1, 32, 0, 1, 0xFFFF0008), PIXEL(1, 32, 8, 1, 0);
     CHECK(given[0x4000 + 64] == 1005);  // (where the virtual memory really is)
 
+    // Two textures over the same memory: what is drawn to the one is in the other, also in another format
+    static Object same;
+    const u64 before = next_texture;
+    next_texture = NVN(TextureGetTextureAddress, &second) - (u64)room;
+    picture(&same, 0x28, 64, 32, 1, 0, 0), next_texture = before;
+    record(), inputs(), target(&second, 0, 0), area(64, 32), clear(0, 0, 0, 0), CMD(BindProgram, &plain, 0x1Fu), CMD(DrawArrays, 4, red, 6), take(&same, 64, 32, 0), clear(0, 1, 0, 1), take(&same, 64, 32, 1), run();
+    PIXEL(0, 64, 0, 0, 0xFF0000FF), PIXEL(0, 64, 40, 20, 0), PIXEL(1, 64, 0, 0, 0xFF00FF00);
+
     // 9. One picture on the display
     CHECK(!display_open(&builder.space[0]) && !layer_open(&layer.space[0], builder.space[0], 0) && !window_of(&layer.space[1], layer.space[0]));
     const u64 shown_[1] = {(u64)&canvas};
@@ -279,5 +287,11 @@ static void drawing(void) {
     record(), inputs(), target(&canvas, 0, 0), area(64, 32), clear(0, 0, 1, 1), CMD(BindProgram, &plain, 0x1Fu), CMD(DrawArrays, 4, red, 6), run();
     NVN(QueuePresentTexture, &draw_queue, &window, 0);
     if (in_window) { shown_window = &window; return; }
+    // A frame that is written down (--story=1): a pass with depth, a computation, a copy
+    record(), inputs(), target(&canvas, 0, &depth), area(64, 32), clear(0, 0, 1, 1), clear_depth(1, 0), CMD(BindProgram, &plain, 0x1Fu), CMD(DrawArrays, 4, red, 6);
+    CMD(CopyTextureToTexture, &canvas, 0ull, (const int[6]){0, 0, 0, 64, 32, 1}, &second, 0ull, (const int[6]){0, 0, 0, 64, 32, 1}, 0);
+    CMD(BindStorageBuffer, 5, 0, there, 256ull), CMD(BindStorageBuffer, 5, 1, there + 0x100, 256ull), CMD(BindUniformBuffer, 5, 0, room + DATA + 0x80, 0x40ull);
+    CMD(BindImage, 5, 0, NVN(DeviceGetImageHandle, &device, 300)), CMD(BindProgram, &compute, 0x20u), CMD(DispatchCompute, 3, 1, 1), run();
+    NVN(QueuePresentTexture, &draw_queue, &window, 0), NVN(QueuePresentTexture, &draw_queue, &window, 0);
     NVN(TextureFinalize, &small), NVN(MemoryPoolFinalize, &far), NVN(MemoryPoolFinalize, &apart);
 }

@@ -125,6 +125,7 @@ class Module(gen.Module):
                 if k < len(at) and at[k] < t.end:
                     tables[a] = jump_tables.resolve(self.code, a, *where, False), where
         bases = {t.base for t, _w in tables.values()}  # (also of a table that was not found: its br may go anywhere in the
+        self.bases = bases
         self.tables = {a: t.targets for a, (t, _w) in tables.items() if t.targets}  # function, which must then stay whole)
         self.found_stats.update('tables_exact' if t.exact else 'tables_unbounded' for t, _w in tables.values() if t.targets)
 

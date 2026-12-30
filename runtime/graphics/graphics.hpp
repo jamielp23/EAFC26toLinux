@@ -17,6 +17,7 @@ void graphics_folder(const char *folder);           // where translated shaders 
 void graphics_report();                             // what was asked of it, for the start report
 uint64_t frames_shown();
 void graphics_picture_after(double seconds);  // one more, that much later
+void graphics_story(uint64_t draws);  // from how many draws in a frame on it may be written down step by step
 void graphics_pictures(const char *folder, double every);  // keeps a picture of the frame shown, every so many seconds
 
 // shaders.cpp: `code` as the game hands it over; `limit` bytes of it may be read. Copied; the work happens on another thread.

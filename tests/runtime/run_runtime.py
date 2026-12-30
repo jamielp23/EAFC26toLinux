@@ -22,6 +22,7 @@ import check_shaders  # noqa: E402
 import draw_shaders  # noqa: E402
 import find_fault  # noqa: E402
 import generate  # noqa: E402
+import more_functions  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
 import window_check  # noqa: E402
@@ -89,8 +90,9 @@ def main():
         list(pool.map(lambda p: subprocess.run(['clang', *run_game.CFLAGS, *inc, '-c', os.path.join(code, p[0]), '-o', p[1]],
                                                check=True), zip(c, objects)))
     program = os.path.join(build, 'program')
-    runtime_build.link(objects + runtime_build.build(os.path.join(build, 'host')), program)
-    files = [p for _n, p in modules]
+    host = runtime_build.build(os.path.join(build, 'host'))
+    runtime_build.link(objects + host, program)
+    files, made = [p for _n, p in modules], program
     bad, numbers = 0, []
 
     # Our RomFS image against LASRecomp's, for trees of all shapes without names that begin with a dot
@@ -124,7 +126,7 @@ def main():
     def saved(r):
         return [int(n) for n in re.findall(r'save number: (\d+)', r.stderr)]
 
-    def run(what, options, code, *patterns, times=0):
+    def run(what, options, code, *patterns, times=0, program=program):
         """With times: two at once, each a chain of so many starts that go on with their own saves; the last result, or None if one was wrong."""
         nonlocal bad
 
@@ -138,7 +140,7 @@ def main():
                 numbers.append([n for r in one for n in saved(r)])
             results = results[1] + results[0]
         else:
-            results = [early[options[0]] if options and options[0] in early else start(options)]
+            results = [early[options[0]] if options and options[0] in early and program == made else start(options, program=program)]
         for i, r in enumerate(results):
             missing = [p for p in patterns if not re.search(p, r.stderr)]
             if r.returncode != code or missing:
@@ -235,13 +237,29 @@ def main():
         print('FAILED: who asked for a copy without an address')
     run('longjmp to a function that has returned', ['--test=14'], 3, r'\[end\] longjmp to a place that is not known')
     run('virtual memory from nowhere', ['--test=12'], 3, r'does not fit [0-9a-f]+: pool 1234, 0 -> 0, 10000 bytes', r'\[end\] a request for virtual graphics memory')
+    # Functions that the translation misses: the longer search finds one, the place where a start stopped tells of the other. Nothing is compiled anew.
+    stops = r'\[end\] no function at main\+0x\w+ \(called from main\+0x'
+    r = run('a function that was not found', ['--test=15'], 3, stops)
+    more_functions.KNOWN = {}
+    for option, code_, want in (('--test=15', 0, r'hidden functions: 1500\n'), ('--test=16', 3, stops), ('--test=16', 0, r'hidden functions: 1517\n')):
+        changed, lines = more_functions.bring_up_to_date(code, files, r.stderr.splitlines() if r and '16' in option and want != stops else [], lambda s: None)
+        c = [f for f in sorted(os.listdir(code)) if re.fullmatch(r'more_\w+\.c', f)]
+        for f in c:
+            subprocess.run(['clang', *run_game.CFLAGS, *inc, '-c', os.path.join(code, f), '-o', os.path.join(build, f + '.o')], check=True)
+        again = os.path.join(build, 'program-more')
+        runtime_build.link(objects + host + [os.path.join(build, f + '.o') for f in c], again)
+        r = run(f'functions found afterwards, {option}', [option], code_, want, r'\[more\] main\+0x\w+ .*was called: one of', program=again)
+    print('\n'.join('    ' + x for x in lines))
+    if not changed or more_functions.bring_up_to_date(code, files, [], lambda s: None)[0] or ' main+0x' not in ' '.join(lines) or '(new)' not in ' '.join(lines):
+        bad += 1
+        print('FAILED: the search for more functions', changed, lines)
     # The graphics: once with the program's memory used in place, once with copies of it
     for way in ('checked', 'copied'):
         drawn = os.path.join(build, 'drawn-' + way)
         shutil.rmtree(drawn, ignore_errors=True)
         os.makedirs(drawn)
-        r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn, '--look=165,186+1700,900'], 0,
-                r'\[pixel\] 165,186 in 64x32 format 0x25: \w{8} -> ff0000ff, shader \w+\.frag, blend off .*, channels f\n', r'\[pixel\] 165,186 in 64x32 .* blend on 6 2 1 2 1 1, channels f\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 1 computations', 'ExitProcess', r'fourth byte of textures by format; 25: ',
+        r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn, '--look=165,186+1700,900', '--story=1'], 0,
+                r'\[pixel\] 165,186 in 64x32 format 0x25: \w{8} -> ff0000ff, shader \w+\.frag, blend off .*, channels f\n', r'\[pixel\] 165,186 in 64x32 .* blend on 6 2 1 2 1 1, channels f\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 2 computations', 'ExitProcess', r'fourth byte of textures by format; 25: ',
                 r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000', r'through an address in memory: ' + ('1611526157' if way == 'checked' else '0') + '\n',
                 r'counted through an address in memory: ' + ('172' if way == 'checked' else '100') + '\n', r'\[vulkan\] \d+\.\d s for building pipelines, [1-9]\d* times',
                 *([r'\[vulkan\] [1-9]\d* pipelines of earlier starts were built ahead, in \d', r'[1-9]\d* of the pipelines were built ahead'] if way == 'copied' else []))

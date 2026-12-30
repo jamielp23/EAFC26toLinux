@@ -39,7 +39,7 @@ void look(const char *tag, size_t lines);
 uint64_t g_tick = 10;  // seconds
 
 void timeline() {
-    int still = 0, slow = 0;
+    int still = 0, slow = 0, slow_looks = 0;
     FileReads read_before{};
     uint64_t frames_before = 0;
     for (;;) {
@@ -61,10 +61,12 @@ void timeline() {
             (unsigned long long)(r.reads - read_before.reads), double(r.bytes - read_before.bytes) / 1e6, r.reads != read_before.reads ? ", the last from " : "", r.reads != read_before.reads ? r.last.c_str() : "", s.c_str());
         // The first time that the picture stands still for long: what every thread is doing. Whoever sees the report was not there.
         if (still >= 0 && (still = frames == frames_before ? still + 1 : 0) == 2) still = -1, look("still", 8);
-        // And when it has run at less than two thirds of its best speed for half a minute: which functions take the time.
+        // And when it has run at less than two thirds of its best speed for half a minute: which functions take the time. Again after two minutes,
+        // because the first time is mostly while a match loads.
         static uint64_t best = 0;
         best = std::max(best, frames - frames_before);
-        if (slow >= 0 && (slow = frames != frames_before && (frames - frames_before) * 3 < best * 2 ? slow + 1 : 0) == 3) slow = -1, look("speed", 10);
+        if (slow < 0) slow++;
+        else if ((slow = frames != frames_before && (frames - frames_before) * 3 < best * 2 ? slow + 1 : 0) == 3) slow = slow_looks++ < 3 ? -9 : -1000000000, look("speed", 10);
         read_before = r, frames_before = frames;
     }
 }

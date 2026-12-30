@@ -2,7 +2,7 @@
 //  - one list at a time: recorded, handed in and waited for, so all that the game sees afterwards is done;
 //  - every pass, computation and copy waits for everything before it; all images stay in the general layout;
 //  - the game's memory pools are given to the card in place, where the driver allows it, and copied for each use where not;
-//  - a texture is an image of its own, read from the game's memory at its first use. Two textures over the same memory do not see each other.
+//  - a texture is an image of its own, read from the game's memory at its first use. Two textures over the same memory see each other only if they have the same form.
 // Whatever is left out is counted and named in the report.
 #pragma once
 #include <functional>
@@ -37,6 +37,9 @@ bool vulkan_picture(NvnTexture *t, std::vector<uint8_t> &rgb);  // what a textur
 void vulkan_show(NvnTexture *t);  // in the window, if there is one
 void vulkan_look_at(float x, float y);  // a place of a picture of 1920 by 1080: the report says which draws change it, in the frames where that is on
 void vulkan_look(bool on);
+// A frame written down step by step, for the report: from `on` to off, which also gives a sheet with small pictures.
+void vulkan_story(bool on, std::vector<uint8_t> &rgb, uint32_t &width, uint32_t &height);
+uint64_t vulkan_draws();
 void vulkan_report();
 std::string vulkan_busy();  // which steps of drawing have taken long since the last call
 }  // namespace nx

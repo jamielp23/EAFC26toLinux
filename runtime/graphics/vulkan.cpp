@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -20,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "../core/core.hpp"
@@ -140,6 +142,8 @@ bool make(Buffer &b, uint64_t size, void *at) {
 // ---- the command buffer being recorded
 struct Span { VkBuffer buffer = {}; VkDeviceSize offset = 0; uint8_t *host = nullptr; VkDeviceAddress address = 0; uint64_t size = 0; };
 bool g_recording = false, g_in_pass = false;
+bool g_story = false;  // this frame is written down, see below
+void story_pass();
 bool g_wrote = false, g_will_write = false;  // the commands so far, and the one being prepared, write to the program's memory
 std::vector<std::function<void()>> g_later;                    // once the card is done
 std::vector<Buffer> g_chunks;                                  // memory for this submission alone
@@ -178,7 +182,9 @@ void begin() {
 }
 void outside() {  // of a rendering pass
     begin();
-    if (g_in_pass) vkCmdEndRendering(g_cb), g_in_pass = false;
+    if (!g_in_pass) return;
+    vkCmdEndRendering(g_cb), g_in_pass = false;
+    if (g_story) story_pass();
 }
 void barrier() {  // everything before it is done and seen by everything after it
     outside();
@@ -186,6 +192,14 @@ void barrier() {  // everything before it is done and seen by everything after i
                              VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT};
     VkDependencyInfo d{};
     d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, d.memoryBarrierCount = 1, d.pMemoryBarriers = &m;
+    vkCmdPipelineBarrier2(g_cb, &d);
+}
+
+void turn(VkImage image, VkImageLayout from, VkImageLayout to) {
+    const VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo d{};
+    d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(g_cb, &d);
 }
 
@@ -292,8 +306,50 @@ struct Image {
     uint64_t filled_in = 0;  // the submission
     std::map<std::string, VkImageView> views;
     std::map<std::string, VkBufferView> texels;
+    uint32_t users = 1;             // textures
+    uint64_t at = 0, bytes = 0;     // the program's memory behind it
+    uint64_t looked = 0;            // for one that was drawn to in the same memory, at this state of g_drawn_changes
 };
 uint64_t g_images, g_image_bytes;
+
+// NVN sees texture and memory as one: what is drawn to one texture is there for every other one over the same memory. Here each texture has an image
+// of its own, but one that nothing was drawn to takes over the image of one that has the same place and form (the format may differ).
+std::unordered_map<uint64_t, std::vector<Image *>> g_drawn;  // by memory; the latest one last
+uint64_t g_drawn_changes = 1;
+void drawn(Image &m) {
+    if (m.drawn) return;
+    m.drawn = true;
+    if (m.at) g_drawn[m.at].push_back(&m), g_drawn_changes++;
+}
+void destroy(Image *m) {
+    if (m->drawn && m->at) {
+        const auto it = g_drawn.find(m->at);
+        if (it != g_drawn.end() && std::erase(it->second, m) && it->second.empty()) g_drawn.erase(it);
+    }
+    if (g_on) {
+        for (const auto &[_, v] : m->views) if (v) vkDestroyImageView(g_device, v, nullptr);
+        for (const auto &[_, v] : m->texels) if (v) vkDestroyBufferView(g_device, v, nullptr);
+        if (m->image) vkDestroyImage(g_device, m->image, nullptr);
+        if (m->memory) vkFreeMemory(g_device, m->memory, nullptr);
+    }
+    delete m;
+}
+bool share(NvnTexture *t, Image &m) {  // whether t has another image now
+    if (m.drawn || !m.at || m.looked == g_drawn_changes || t->flags & 0x10) return false;  // (one laid out in rows is the processor's)
+    m.looked = g_drawn_changes;
+    const auto it = g_drawn.find(m.at);
+    if (it == g_drawn.end()) return false;
+    for (auto i = it->second.rbegin(); i != it->second.rend(); ++i) {
+        Image &o = **i;
+        if (o.type != m.type || o.width != m.width || o.height != m.height || o.depth != m.depth || o.layers != m.layers || o.levels != m.levels || o.aspect != m.aspect ||
+            !(m.aspect == VK_IMAGE_ASPECT_COLOR_BIT ? same_size(o.format, m.format) : o.format == m.format)) continue;
+        o.users++, t->backend = &o;
+        if (!--m.users) g_later.push_back([gone = &m] { destroy(gone); });  // (the commands so far may name it)
+        note("a texture over the memory of one that was drawn to: they share an image");
+        return true;
+    }
+    return false;
+}
 
 VkFormatFeatureFlags features(VkFormat f) {
     static std::map<VkFormat, VkFormatFeatureFlags> known;
@@ -318,6 +374,7 @@ const TextureFormat &format_of(uint32_t f) {
 void fill(NvnTexture *t, Image &m);
 Image *image_of(NvnTexture *t) {
     if (t->backend) {
+        if (share(t, *static_cast<Image *>(t->backend))) return static_cast<Image *>(t->backend);
         Image &m = *static_cast<Image *>(t->backend);
         // One laid out in rows is one that the processor writes to: read again for each list, unless the card draws to it.
         if (m.image && (!m.filled || (t->flags & 0x10 && !m.drawn && m.filled_in != g_submits))) fill(t, m);
@@ -328,6 +385,7 @@ Image *image_of(NvnTexture *t) {
     const TextureFormat &f = format_of(t->format);
     if (!f.format) { note("texture format " + hex(t->format) + ": none like it"); return m; }
     m->format = f.format;
+    if (uint64_t run; t->addr) m->at = memory_real(t->addr, &run), m->bytes = t->flags & 0x10 ? t->stride * t->height : tegra_total_size(&t->layout);
     m->aspect = aspect_of(f.format);
     const uint32_t k = t->target;
     m->type = k == 0 || k == 3 ? VK_IMAGE_TYPE_1D : k == 2 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
@@ -372,6 +430,7 @@ Image *image_of(NvnTexture *t) {
     VkDependencyInfo d{};
     d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(g_cb, &d);
+    if (share(t, *m)) return static_cast<Image *>(t->backend);
     fill(t, *m);
     return m;
 }
@@ -447,6 +506,7 @@ VkImageView view(Image &m, const View &v) {
 struct Part { VkFormat format; uint32_t level, levels, layer, layers; };  // of a texture, as a view names it
 Part part_of(const NvnTexture *t, const Image &m, const NvnTextureView *v) {
     Part p{m.format, 0, m.levels, 0, m.layers};
+    if (m.users > 1 && m.aspect == VK_IMAGE_ASPECT_COLOR_BIT) p.format = format_of(t->format).format;  // (the image may have been made for another texture)
     if (!v) return p;
     if (v->setmask & 4 && m.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
         const VkFormat f = format_of(v->format).format;
@@ -507,7 +567,7 @@ VkImageView stored(NvnTexture *t, const NvnTextureView *v, int kind, VkFormat (*
     constexpr VkImageViewType types[] = {VK_IMAGE_VIEW_TYPE_1D, {}, VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D};
     w.type = types[kind], w.format = f, w.level = p.level, w.levels = 1, w.layer = p.layer, w.layers = kind == 2 || kind == 4 ? p.layers : 1;
     w.aspect = m.aspect, w.use = VK_IMAGE_USAGE_STORAGE_BIT;
-    m.drawn = true;
+    drawn(m);
     return view(m, w);
 }
 VkBufferView texels(NvnTexture *t, const NvnTextureView *v, VkFormat (*as)(VkFormat)) {
@@ -759,6 +819,7 @@ void empty_place(uint32_t id) {
     g_held[id] = {};
 }
 
+void story_uses(NvnTexture *t, const NvnTextureView *v, bool image);
 // Makes a texture available to the shaders by its number and returns the number with the runtime's own bits (see maxwell_extra.inc).
 uint32_t by_number(uint64_t handle, bool image) {
     const uint32_t id = handle & 0xFFFFF;
@@ -769,6 +830,7 @@ uint32_t by_number(uint64_t handle, bool image) {
     }
     NvnTexture *t = e->tex;
     const NvnTextureView *v = view_of(*e);
+    if (g_story) story_uses(t, v, image);
     const VkFormat f = format_of(v && v->setmask & 4 ? v->format : t->format).format;
     const bool whole = kind_of(f) != 0, buffer = t->target == 10;
     const VkImage now = buffer ? VkImage{} : image_of(t)->image;
@@ -959,9 +1021,10 @@ VkImageView target_view(NvnTexture *t, const NvnTextureView *v, VkFormat &f, uin
     if (m.type == VK_IMAGE_TYPE_1D || !(m.use & a.use)) { note("a target of format " + hex(t->format) + " that cannot be drawn to"); return {}; }
     if (p.layers > 1) note("a target with several layers: only the first is drawn to");
     f = p.format, w = std::min(w, std::max(m.width >> p.level, 1u)), h = std::min(h, std::max(m.height >> p.level, 1u));
-    m.drawn = true;
+    drawn(m);
     return view(m, a);
 }
+void story_begins();
 bool enter_pass() {  // false: there is nothing to draw to
     if (g_in_pass) return true;
     Pass p{};
@@ -988,6 +1051,7 @@ bool enter_pass() {  // false: there is nothing to draw to
     VkRenderingInfo r{};
     r.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, r.renderArea = {{0, 0}, {p.width, p.height}}, r.layerCount = 1;
     r.colorAttachmentCount = p.n, r.pColorAttachments = a, r.pDepthAttachment = p.depth ? &d : nullptr, r.pStencilAttachment = p.stencil ? &d : nullptr;
+    if (g_story) story_begins();
     vkCmdBeginRendering(g_cb, &r);
     g_in_pass = true, g_pass = p, g_passes++;
     return true;
@@ -1007,6 +1071,180 @@ void clear(uint32_t target, VkImageAspectFlags aspect, const VkClearValue &v) {
     const VkClearAttachment a{aspect, target, v};
     const VkClearRect r{s, 0, 1};
     vkCmdClearAttachments(g_cb, 1, &a, 1, &r);
+}
+
+// ---- the story of a frame: what each pass, computation and copy leaves in its targets, in numbers and as small pictures. When a scene stays black,
+// this shows where it gets lost. Only for a few frames of a run, because it takes a second or two.
+constexpr uint32_t kTileW = 160, kTileH = 90, kStoryTiles = 600, kGridW = 80, kGridH = 45, kStoryQueries = 1024;
+struct Tile { bool made = false; std::vector<float> at; };  // four numbers for each place
+std::vector<Tile> g_tiles;
+std::vector<std::string> g_story_lines;
+struct Usage { std::string name; uint64_t at, bytes; bool drawn; };
+std::map<uint64_t, Usage> g_story_textures;      // all in this frame, by their number
+std::vector<uint64_t> g_story_reads;             // since the last step
+std::vector<std::pair<NvnTexture *, std::pair<NvnTextureView, bool>>> g_story_writes;
+std::map<std::string, uint32_t> g_story_shaders;  // of the pass: how often
+std::string g_story_state;                       // of its last draw
+uint64_t g_story_vertices, g_story_draws;
+VkImage g_tile_image;
+VkQueryPool g_story_numbers, g_story_samples;
+uint32_t g_story_query, g_story_open = ~0u;
+bool g_story_counts = false;  // the card can
+
+std::string story_name(NvnTexture *t) {
+    if (!t) return "nothing";
+    const std::string size = t->target == 10 ? "buffer" : std::to_string(t->width) + "x" + std::to_string(t->height) + (t->target == 2 ? "x" + std::to_string(t->depth) : "") + " " + hex(t->format);
+    const Image *m = t->target == 10 ? nullptr : image_of(t);
+    uint64_t run;
+    g_story_textures[t->debug_id] = {size, m ? m->at : t->addr ? memory_real(t->addr, &run) : 0, m ? m->bytes : 0, m && m->drawn};
+    return "t" + std::to_string(t->debug_id) + " (" + size + ")";
+}
+void story_uses(NvnTexture *t, const NvnTextureView *v, bool image) {
+    if (image) {
+        for (const auto &[have, _] : g_story_writes) if (have == t) return;
+        g_story_writes.push_back({t, {v ? *v : NvnTextureView{}, v != nullptr}});
+    }
+    story_name(t);
+    if (std::find(g_story_reads.begin(), g_story_reads.end(), t->debug_id) == g_story_reads.end()) g_story_reads.push_back(t->debug_id);
+}
+void story_step(const std::string &what) { g_story_lines.push_back(what); }
+// The textures read since the last step: those that were drawn to by name, of the others only how many
+std::string story_read() {
+    std::string s;
+    unsigned others = 0, shown = 0;
+    for (const uint64_t id : g_story_reads) {
+        const Usage &u = g_story_textures[id];
+        if (u.drawn && shown++ < 24) s += " t" + std::to_string(id);
+        else others++;
+    }
+    g_story_reads.clear();
+    return "; reads" + s + (others ? " and " + std::to_string(others) + " others" : "");
+}
+bool story_ready() {  // the small image that pictures are brought into
+    if (g_tile_image) return true;
+    VkImageCreateInfo i{};
+    i.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, i.imageType = VK_IMAGE_TYPE_2D, i.format = VK_FORMAT_R32G32B32A32_SFLOAT, i.extent = {kTileW, kTileH, 1};
+    i.mipLevels = i.arrayLayers = 1, i.samples = VK_SAMPLE_COUNT_1_BIT, i.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!(features(i.format) & VK_FORMAT_FEATURE_BLIT_DST_BIT) || vkCreateImage(g_device, &i, nullptr, &g_tile_image) != VK_SUCCESS) { g_tile_image = {}; return false; }
+    VkMemoryRequirements q;
+    vkGetImageMemoryRequirements(g_device, g_tile_image, &q);
+    const VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, q.size, uint32_t(std::max(memory_kind(q.memoryTypeBits, 0), 0))};
+    VkDeviceMemory memory;
+    if (vkAllocateMemory(g_device, &a, nullptr, &memory) != VK_SUCCESS || vkBindImageMemory(g_device, g_tile_image, memory, 0) != VK_SUCCESS) { g_tile_image = {}; return false; }
+    outside(), turn(g_tile_image, VK_IMAGE_LAYOUT_UNDEFINED, kLayout);
+    return true;
+}
+// A line about what a texture holds now, once the card is done, and a picture of it
+void story_result(const std::string &how, NvnTexture *t, const NvnTextureView *v) {
+    if (!t || t->target == 10) return;
+    Image &m = *image_of(t);
+    if (!m.image) return;
+    const Part p = part_of(t, m, v);
+    const uint32_t w = std::max(m.width >> p.level, 1u), h = std::max(m.height >> p.level, 1u), d = std::max(m.depth >> p.level, 1u);
+    const size_t line = g_story_lines.size();
+    g_story_lines.push_back(how + " " + story_name(t) + (p.level ? " level " + std::to_string(p.level) : "") + (p.layer ? " layer " + std::to_string(p.layer) : ""));
+    const bool colour = m.aspect == VK_IMAGE_ASPECT_COLOR_BIT, wide = m.format == VK_FORMAT_D32_SFLOAT || m.format == VK_FORMAT_D32_SFLOAT_S8_UINT, d24 = m.format == VK_FORMAT_D24_UNORM_S8_UINT || m.format == VK_FORMAT_X8_D24_UNORM_PACK32;
+    if (g_tiles.size() >= kStoryTiles || m.type == VK_IMAGE_TYPE_1D || (colour ? kind_of(m.format) || !(features(m.format) & VK_FORMAT_FEATURE_BLIT_SRC_BIT) : !(m.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || !(wide || d24 || m.format == VK_FORMAT_D16_UNORM))) {
+        g_story_lines[line] += ": not looked at";
+        return;
+    }
+    if (colour && !story_ready()) return;
+    const size_t tile = g_tiles.size();
+    g_tiles.push_back({});
+    const uint32_t gw = colour ? kTileW : kGridW, gh = colour ? kTileH : kGridH;
+    const Span s = transient(uint64_t(gw) * gh * 16);
+    if (!s.host) return;
+    barrier();
+    if (colour) {
+        const int32_t z = int32_t(d / 2);
+        const VkImageBlit b{{VK_IMAGE_ASPECT_COLOR_BIT, p.level, p.layer, 1}, {{0, 0, z}, {int32_t(w), int32_t(h), z + 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {int32_t(kTileW), int32_t(kTileH), 1}}};
+        vkCmdBlitImage(g_cb, m.image, kLayout, g_tile_image, kLayout, 1, &b, VK_FILTER_NEAREST);
+        barrier();
+        const VkBufferImageCopy c{s.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {kTileW, kTileH, 1}};
+        vkCmdCopyImageToBuffer(g_cb, g_tile_image, kLayout, s.buffer, 1, &c);
+    } else {
+        std::vector<VkBufferImageCopy> c;
+        for (uint32_t y = 0; y < gh; y++)
+            for (uint32_t x = 0; x < gw; x++)
+                c.push_back({s.offset + (uint64_t(y) * gw + x) * 4, 0, 0, {VK_IMAGE_ASPECT_DEPTH_BIT, p.level, p.layer, 1}, {int32_t((2 * x + 1) * w / (2 * gw)), int32_t((2 * y + 1) * h / (2 * gh)), 0}, {1, 1, 1}});
+        vkCmdCopyImageToBuffer(g_cb, m.image, kLayout, s.buffer, uint32_t(c.size()), c.data());
+    }
+    barrier();
+    g_later.push_back([=, narrow = !colour && !wide && !d24] {
+        if (tile >= g_tiles.size() || line >= g_story_lines.size()) return;
+        Tile &to = g_tiles[tile];
+        to.made = true, to.at.assign(kTileW * kTileH * 4, 1);
+        for (uint32_t y = 0; y < kTileH; y++)
+            for (uint32_t x = 0; x < kTileW; x++) {
+                float *f = &to.at[(y * kTileW + x) * 4];
+                if (colour) { std::memcpy(f, s.host + (y * kTileW + x) * 16, 16); continue; }
+                const uint8_t *from = s.host + ((y / 2) * kGridW + x / 2) * 4;
+                uint32_t n = 0;
+                std::memcpy(&n, from, narrow ? 2 : 4);
+                f[0] = wide ? std::bit_cast<float>(n) : narrow ? float(n) / 65535 : float(n & 0xFFFFFF) / 16777215;
+                f[1] = f[2] = f[0];
+            }
+        std::string all = ": picture " + std::to_string(tile + 1);
+        const uint64_t places = kTileW * kTileH;
+        uint64_t odd = 0, none = 0;
+        for (uint64_t i = 0; i < places; i++) {
+            const float *f = &to.at[i * 4];
+            odd += !std::isfinite(f[0]) || !std::isfinite(f[1]) || !std::isfinite(f[2]) || !std::isfinite(f[3]), none += !f[0] && !f[1] && !f[2];
+        }
+        for (int k = 0; k < (colour ? 4 : 1); k++) {
+            float low = INFINITY, high = -INFINITY;
+            double sum = 0;
+            for (uint64_t i = 0; i < places; i++) if (const float f = to.at[i * 4 + size_t(k)]; std::isfinite(f)) low = std::min(low, f), high = std::max(high, f), sum += double(f);
+            char b[80];
+            std::snprintf(b, sizeof b, ", %s %.3g..%.3g mean %.3g", colour ? (const char *[]){"r", "g", "b", "a"}[k] : "depth", double(low), double(high), sum / double(places));
+            all += b;
+        }
+        all += ", black " + std::to_string(none * 100 / places) + "%" + (odd ? ", not numbers " + std::to_string(odd * 100 / places) + "%" : "");
+        g_story_lines[line] += all;
+    });
+}
+void story_begins() {  // a pass: its draws are counted
+    g_story_shaders.clear(), g_story_draws = g_story_vertices = 0;
+    if (!g_story_counts || g_story_query >= kStoryQueries) return;
+    g_story_open = g_story_query++;
+    vkCmdBeginQuery(g_cb, g_story_numbers, g_story_open, 0), vkCmdBeginQuery(g_cb, g_story_samples, g_story_open, VK_QUERY_CONTROL_PRECISE_BIT);
+}
+void story_draw(const std::string &shaders, uint32_t vertices, uint32_t instances) {
+    g_story_shaders[shaders]++, g_story_draws++, g_story_vertices += uint64_t(vertices) * instances;
+    char b[300];
+    const float *v = st.viewport[0], *r = st.depth_range[0];
+    std::snprintf(b, sizeof b, "; view %g,%g %gx%g depth %g..%g, cut %d,%d %dx%d, depth %s%s %x stencil %s, cull %x front %x, mask %x, blend %x", double(v[0]), double(v[1]), double(v[2]), double(v[3]), double(r[0]), double(r[1]), st.scissor[0][0],
+                  st.scissor[0][1], st.scissor[0][2], st.scissor[0][3], st.depth[0] ? "test" : "off", st.depth[1] ? "+write" : "", st.depth[2], st.depth[3] ? "on" : "off", st.polygon[0], st.polygon[1], st.mask, st.colour[0]);
+    g_story_state = b;
+}
+void story_pass() {  // it has ended
+    const size_t line = g_story_lines.size();
+    if (g_story_open != ~0u) {
+        vkCmdEndQuery(g_cb, g_story_numbers, g_story_open), vkCmdEndQuery(g_cb, g_story_samples, g_story_open);
+        g_later.push_back([line, q = g_story_open] {
+            uint64_t n[3] = {}, passed = 0;
+            if (line >= g_story_lines.size() || vkGetQueryPoolResults(g_device, g_story_numbers, q, 1, sizeof n, n, sizeof n, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS ||
+                vkGetQueryPoolResults(g_device, g_story_samples, q, 1, sizeof passed, &passed, sizeof passed, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+            g_story_lines[line] += "; primitives " + std::to_string(n[0]) + ", in view " + std::to_string(n[1]) + ", shaded " + std::to_string(n[2]) + ", places passed " + std::to_string(passed);
+        });
+        g_story_open = ~0u;
+    }
+    std::string s = "pass: " + std::to_string(g_story_draws) + " draws, " + std::to_string(g_story_vertices) + " vertices" + (g_story_draws ? story_read() + g_story_state : " (cleared)");
+    std::vector<std::pair<uint32_t, std::string>> most;
+    for (const auto &[f, n] : g_story_shaders) most.push_back({n, f});
+    std::sort(most.rbegin(), most.rend());
+    for (size_t i = 0; i < most.size() && i < 4; i++) s += (i ? ", " : "; ") + most[i].second + " x" + std::to_string(most[i].first);
+    story_step(s);
+    g_story_writes.clear();
+    const Targets now = st.targets;
+    for (int i = 0; i < now.n; i++) story_result("  colour " + std::to_string(i), now.colour[i], now.has_view[i] ? &now.views[i] : nullptr);
+    story_result("  depth", now.depth, now.has_depth_view ? &now.depth_view : nullptr);
+}
+void story_computed(uint32_t x, uint32_t y, uint32_t z) {
+    story_step("computation " + g_last_shader + ", groups " + std::to_string(x) + "x" + std::to_string(y) + "x" + std::to_string(z) + story_read());
+    const auto writes = std::move(g_story_writes);
+    g_story_writes.clear();
+    for (const auto &[t, v] : writes) story_result("  image", t, v.second ? &v.first : nullptr);
 }
 
 // ---- looking at single places of the picture (--look): which draws change them, with what
@@ -1380,6 +1618,7 @@ void draw(const Draw &d) {
         vkCmdDraw(g_cb, count, d.instances, first, d.base_instance);
     }
     g_draws++;
+    if (g_story) story_draw(g_last_shader, count, d.instances);
     if (!seen.empty()) {
         char b[160];
         const uint8_t *z = k.blend[0];
@@ -1411,6 +1650,7 @@ void dispatch(uint32_t x, uint32_t y, uint32_t z) {
     vkCmdBindDescriptorSets(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_layout, 3, 1, &g_pools, 0, nullptr);
     vkCmdDispatch(g_cb, x, y, z);
     g_dispatches++;
+    if (g_story) story_computed(x, y, z);
 }
 
 // ---- copies
@@ -1453,14 +1693,14 @@ void copy_with_buffer(uint64_t at, const TexRef &ref, bool to_texture) {
     if (s.offset % std::max<uint32_t>(f.bpb, 4)) { note("a copy at an odd address"); return; }
     barrier();
     const VkBufferImageCopy c{s.offset, uint32_t(p.row / f.bpb * f.bw), uint32_t(p.slice / p.row * f.bh), p.layers, p.at, p.size};
-    if (to_texture) vkCmdCopyBufferToImage(g_cb, s.buffer, p.m->image, kLayout, 1, &c), p.m->drawn = true;
+    if (to_texture) vkCmdCopyBufferToImage(g_cb, s.buffer, p.m->image, kLayout, 1, &c), drawn(*p.m);
     else vkCmdCopyImageToBuffer(g_cb, p.m->image, kLayout, s.buffer, 1, &c);
 }
 
 void copy_texture(const TexRef &from, const TexRef &to, uint64_t flags) {
     const Place a = place_of(from), b = place_of(to);
     if (!a.ok || !b.ok) return;
-    b.m->drawn = true;
+    drawn(*b.m);
     barrier();
     const uint32_t n = std::min(a.size.depth * a.layers.layerCount, b.size.depth * b.layers.layerCount);
     const bool same = a.size.width == b.size.width && a.size.height == b.size.height;
@@ -1534,6 +1774,11 @@ void copy_memory(uint64_t to, uint64_t from, uint64_t n) {
     }
 }
 
+void story_copied(const TexRef &from, const TexRef &to) {
+    story_step("copy from " + story_name(reinterpret_cast<NvnTexture *>(from.tex)));
+    story_result("  to", reinterpret_cast<NvnTexture *>(to.tex), to.has_view ? &to.view : nullptr);
+}
+
 void targets(const CmdRec *r) {
     const struct { uint64_t tex[8]; NvnTextureView views[8]; uint8_t has_view[8]; uint64_t depth; NvnTextureView dview; uint8_t has_dview; } &x = *reinterpret_cast<decltype(&x)>(r->extra);
     Targets t;
@@ -1598,13 +1843,6 @@ bool chain_for(VkFormat f) {
     g_chain = std::move(now);
     LOG("[window] %u x %u, %u images, mode %d\n", g_chain.size.width, g_chain.size.height, n, int(mode));
     return true;
-}
-void turn(VkImage image, VkImageLayout from, VkImageLayout to) {
-    const VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    VkDependencyInfo d{};
-    d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(g_cb, &d);
 }
 
 VkBool32 VKAPI_PTR complaint(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT *d, void *) {
@@ -1685,6 +1923,7 @@ bool start() {
     for (const auto &x : needs)
         if (!x.has) { LOG("[vulkan] the card lacks %s: nothing is drawn\n", x.name); return false; }
     robust.robustBufferAccess2 = robust.robustImageAccess2 = 0;
+    g_story_counts = f.features.pipelineStatisticsQuery && f.features.occlusionQueryPrecise;
     g_minmax = f12.samplerFilterMinmax, g_border = g_border && bo.customBorderColors && bo.customBorderColorWithoutFormat;
     vkGetPhysicalDeviceQueueFamilyProperties(g_card, &n, nullptr);
     std::vector<VkQueueFamilyProperties> families(n);
@@ -1786,12 +2025,8 @@ void vulkan_texture_gone(NvnTexture *t) {
             for (const uint32_t id : it->second) if (g_held[id].texture == it->first) empty_place(id);
             g_places.erase(it);
         }
-        for (const auto &[_, v] : m->views) if (v) vkDestroyImageView(g_device, v, nullptr);
-        for (const auto &[_, v] : m->texels) if (v) vkDestroyBufferView(g_device, v, nullptr);
-        if (m->image) vkDestroyImage(g_device, m->image, nullptr);
-        if (m->memory) vkFreeMemory(g_device, m->memory, nullptr);
     }
-    delete m;
+    if (!--m->users) destroy(m);
 }
 
 void vulkan_begin() { g_lock.lock(), g_run_since = plat_now_ns(); }
@@ -1883,7 +2118,10 @@ bool command(const CmdRec *r) {
     case CMD_COPY_BUFFER_TO_BUFFER: begin(), copy_memory(x[1], x[0], x[2]); break;
     case CMD_COPY_BUFFER_TO_TEXTURE: copy_with_buffer(x[0], *reinterpret_cast<const TexRef *>(e), true); break;
     case CMD_COPY_TEXTURE_TO_BUFFER: copy_with_buffer(x[3], *reinterpret_cast<const TexRef *>(e), false); break;
-    case CMD_COPY_TEXTURE_TO_TEXTURE: copy_texture(reinterpret_cast<const TexRef *>(e)[0], reinterpret_cast<const TexRef *>(e)[1], x[6]); break;
+    case CMD_COPY_TEXTURE_TO_TEXTURE:
+        copy_texture(reinterpret_cast<const TexRef *>(e)[0], reinterpret_cast<const TexRef *>(e)[1], x[6]);
+        if (g_story) story_copied(reinterpret_cast<const TexRef *>(e)[0], reinterpret_cast<const TexRef *>(e)[1]);
+        break;
     case CMD_DOWNSAMPLE: copy_texture(reinterpret_cast<const TexRef *>(e)[0], reinterpret_cast<const TexRef *>(e)[1], 1); break;
     case CMD_BARRIER: if (g_in_pass) outside(); break;  // (each pass, computation and copy waits for all before it anyway)
     case CMD_DRAW_ARRAYS: draw({uint32_t(x[0]), uint32_t(x[2]), uint32_t(x[1]), uint32_t(x[4]), uint32_t(x[3]), false, 0, 0, 0}); break;
@@ -2006,6 +2244,59 @@ std::string vulkan_busy() {
     if (const Step *p = g_step; p && plat_now_ns() > since + 1000000000) std::snprintf(b, sizeof b, "; %s for %.1f s now", p->name, double(plat_now_ns() - since) / 1e9), s += b;
     return s;
 }
+
+void vulkan_story(bool on, std::vector<uint8_t> &rgb, uint32_t &width, uint32_t &height) {
+    if (!g_on) return;
+    std::lock_guard l(g_lock);
+    if (on) {
+        if (g_story) return;
+        flush(), begin();
+        if (!g_story_numbers && g_story_counts) {
+            const VkQueryPoolCreateInfo n{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_PIPELINE_STATISTICS, kStoryQueries,
+                                          VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT};
+            const VkQueryPoolCreateInfo s{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_OCCLUSION, kStoryQueries, 0};
+            g_story_counts = vkCreateQueryPool(g_device, &n, nullptr, &g_story_numbers) == VK_SUCCESS && vkCreateQueryPool(g_device, &s, nullptr, &g_story_samples) == VK_SUCCESS;
+        }
+        if (g_story_counts) vkCmdResetQueryPool(g_cb, g_story_numbers, 0, kStoryQueries), vkCmdResetQueryPool(g_cb, g_story_samples, 0, kStoryQueries);
+        g_story_query = 0, g_story = true;
+        return;
+    }
+    if (!g_story) return;
+    flush();
+    g_story = false;
+    LOG("[frame] what happened in the frame shown as number %llu, %zu lines\n", (unsigned long long)frames_shown() + 1, g_story_lines.size());
+    for (size_t i = 0; i < g_story_lines.size() && i < 1500; i++) LOG("[frame] %.700s\n", g_story_lines[i].c_str());
+    unsigned lines = 0;
+    for (const auto &[id, u] : g_story_textures) {
+        if (u.drawn || !u.at) continue;
+        for (const auto &[at, all] : g_drawn)
+            for (const Image *m : all)
+                if (at < u.at + u.bytes && u.at < at + m->bytes && lines++ < 60)
+                    LOG("[frame] t%llu (%s) is used, but nothing was drawn to it. Its memory is also that of an image %ux%u, format %d, that was drawn to: %+lld bytes\n", (unsigned long long)id, u.name.c_str(), m->width, m->height, int(m->format), (long long)(at - u.at));
+    }
+    // One sheet of all the pictures, ten in a row. Each is as bright as it can be: they are about what is there, not how it looks.
+    constexpr uint32_t kRow = 10, kGap = 4;
+    const uint32_t rows = uint32_t(g_tiles.size() + kRow - 1) / kRow;
+    width = kRow * (kTileW + kGap), height = rows * (kTileH + kGap);
+    rgb.assign(size_t(width) * height * 3, 90);
+    for (size_t n = 0; n < g_tiles.size(); n++) {
+        const Tile &t = g_tiles[n];
+        if (!t.made) continue;
+        std::vector<float> all;
+        for (size_t i = 0; i < t.at.size(); i++) if (i % 4 != 3 && std::isfinite(t.at[i])) all.push_back(t.at[i]);
+        if (all.empty()) continue;
+        std::sort(all.begin(), all.end());
+        const float low = std::min(all[all.size() / 100], 0.f), high = std::max(all[all.size() - 1 - all.size() / 100], all.back() / 64), scale = high > low ? 1 / (high - low) : 0;
+        for (uint32_t y = 0; y < kTileH; y++)
+            for (uint32_t x = 0; x < kTileW; x++)
+                for (uint32_t k = 0; k < 3; k++) {
+                    const float f = t.at[(y * kTileW + x) * 4 + k];
+                    rgb[((n / kRow * (kTileH + kGap) + y) * width + n % kRow * (kTileW + kGap) + x) * 3 + k] = std::isfinite(f) ? uint8_t(255 * std::sqrt(std::clamp((f - low) * scale, 0.f, 1.f))) : k == 1 ? 0 : 255;
+                }
+    }
+    g_tiles.clear(), g_story_lines.clear(), g_story_textures.clear(), g_story_reads.clear(), g_story_writes.clear();
+}
+uint64_t vulkan_draws() { return g_draws; }
 
 void vulkan_report() {
     if (!g_device) return;

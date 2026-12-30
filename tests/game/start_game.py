@@ -23,6 +23,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), 'support'), os.path.jo
 import check_shaders  # noqa: E402
 import find_fault  # noqa: E402
 import generate  # noqa: E402
+import more_functions  # noqa: E402
 import names  # noqa: E402
 import pictures  # noqa: E402
 import run_game  # noqa: E402
@@ -34,6 +35,27 @@ PROCESS = ['--title=0x01004FF021942000', '--resource=0x600000', '--stack=0x10000
 FIRST, LAST = 1500, 4000  # lines of the log to keep
 
 
+def modules_of(given):
+    return [n for n, _p in run_game.find_modules(given[0])] if len(given) == 1 else [m.partition('=')[0] for m in given]
+
+
+def find_more(names, paths, out):
+    """Functions that the translation missed, also those at which the last start stopped. Returns lines for the report."""
+    if not os.path.isfile(os.path.join(out, 'modules.json')):
+        return []
+    try:
+        with open(os.path.join(out, 'start.log'), encoding='utf-8', errors='replace') as f:
+            last = [x for x in f if x.startswith(('[end] ', '[fatal] '))]
+    except OSError:
+        last = []
+    _changed, lines = more_functions.bring_up_to_date(out, paths, last, run_game.say)
+    if any(not os.path.isfile(os.path.join(out, f + '.o')) or os.path.getmtime(os.path.join(out, f + '.o')) <= os.path.getmtime(os.path.join(out, f))
+           for f in os.listdir(out) if re.fullmatch(r'more_(\d{4}|table)\.c', f)):
+        run_game.say('  Compiling those')
+        run_game.compile_all(out, max(1, min(os.cpu_count() or 1, int(run_game.memory_gb() / run_game.MEMORY_PER_JOB))), [*names, 'more'], [])
+    return lines
+
+
 def translate_again(modules, paths, out):
     """If the translator has changed since: translates again and compiles the C files that came out different."""
     try:
@@ -43,7 +65,7 @@ def translate_again(modules, paths, out):
         version = ''
     if version == generate.VERSION or not os.path.isfile(os.path.join(out, 'modules.json')):
         return
-    names = [n for n, _p in run_game.find_modules(modules[0])] if len(modules) == 1 else [m.partition('=')[0] for m in modules]
+    names = modules_of(modules)
     jobs = max(1, min(os.cpu_count() or 1, int(run_game.memory_gb() / run_game.MEMORY_PER_JOB)))
     run_game.say('0/3 The translator has changed: translating again, then compiling what is different')
     marker = os.path.join(out, 'generator.txt')
@@ -81,7 +103,7 @@ def shortened(lines):
     """The beginning and the end; of what lies between, only what says how the time went."""
     if len(lines) <= FIRST + LAST:
         return lines
-    between = [x for x in lines[FIRST:-LAST] if re.match(r'\[still\] |\[speed\] |\[time\] +\d+ s: |\[vulkan\] [\d.]+ s for ', x)]
+    between = [x for x in lines[FIRST:-LAST] if re.match(r'\[still\] |\[speed\] |\[more\] |\[time\] +\d+ s: |\[vulkan\] [\d.]+ s for ', x)]
     return lines[:FIRST] + [f'... {len(lines) - FIRST - LAST - len(between)} lines left out here ...', *between, '...'] + lines[-LAST:]
 
 
@@ -113,6 +135,7 @@ def main():
     if romfs and not os.path.isdir(romfs):
         ap.error(f'{romfs} is not a folder')
     translate_again(a.modules, paths, out)
+    more_found = find_more(modules_of(a.modules), paths, out)
     code = [f for f in os.listdir(out) if f.endswith('.c')] if os.path.isdir(out) else []
     missing = [f for f in code if not os.path.isfile(os.path.join(out, f + '.o'))]
     if not code or missing:
@@ -170,9 +193,10 @@ def main():
         shaders += [card(), f'[start] {pictures.finish(seen)} pictures of frames kept']
         stats = [m['stats'] for m in json.load(f)]
         shaders.append(f"[start] setjmp is marked in {sum(m.get('setjmp', 0) for m in stats)} places; {sum(m.get('setjmp_pieces', 0) for m in stats)} jumps from there into another piece of the function")
-    fault += suspects
+    fault += more_found + suspects
     fault += [x[:900] for x in lines if x.startswith('[pixel]')][:1500]
-    lines = [x for x in lines if not x.startswith('[pixel]')]
+    fault += [x[:700] for x in lines if x.startswith('[frame]')][:4000]
+    lines = [x for x in lines if not x.startswith(('[pixel]', '[frame]'))]
     kept = shortened(lines)
     report = os.path.join(out, 'start-report.txt')
     fault += slow_shaders.summary(lines, out, run_game.say)
@@ -181,6 +205,9 @@ def main():
     end = [x for x in lines if x.startswith(('[end]', '[fatal] '))]
     run_game.say('  ' + (end[-1] if end else f'the program {ended} without a message'))
     run_game.say(f'Finished. The report: {report}')
+    stories = [f for f in sorted(os.listdir(seen)) if f.startswith('story-')]
+    if stories:
+        run_game.say('Where the picture of a frame comes from, step by step: ' + ' '.join(os.path.join(seen, f) for f in stories))
     if os.path.isfile(os.path.join(seen, 'sheet.png')):
         run_game.say(f'What the game showed: {os.path.join(seen, "sheet.png")} (stays on this computer unless you share it)')
 

@@ -33,6 +33,7 @@ No game file belongs in this repository: not the NSPs, nothing extracted from th
 
 | Part | Use |
 |---|---|
+| `recompiler/more_functions.py` | Finds and translates functions that the first pass missed, without compiling the rest again |
 | `recompiler/generate.py` | Translates any number of modules to C, using LASRecomp's instruction lifter |
 | `recompiler/jump_tables.py` | Finds the targets of computed jumps |
 | `runtime/loader/` | Loads and links the modules at run time (C++20) |

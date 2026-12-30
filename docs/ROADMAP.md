@@ -104,6 +104,15 @@ Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
 - Unknown: why the main menu has a black background in the twenty-ninth start's picture, and what the 472 texture numbers without a texture are.
 - Unknown: whether everything that a match needs is there: geometry and tessellation shaders, targets with several layers and samples are not.
 - Unknown: why the pages of the user agreement are slower.
+- Confirmed (thirty-third start, 713 seconds): **a live match**. The scoreboard counts, the radar moves and the players' names are shown. The scene
+  itself is black. `clang`'s fault was in `main+0x4f18520` too (four such reads in its machine code before, none after compiling again; the start got past it).
+- Confirmed: the start ended because the game called `main+0x5a5ab00` through a pointer and the translation had no function there. `recompiler/more_functions.py` now
+  looks further and also takes the places where an earlier start stopped; what it finds goes into files of its own, so the game is not compiled again.
+- Unknown: why the scene is black. The renderer reports nothing left out. Two textures over the same memory did not see each other's content; those of the same form now
+  share an image (tested on the test program). Whether that is the reason is not known. `start_game.py` therefore writes down up to four frames step by step
+  (`[frame]` in the report, `pictures/story-*.png`): what each pass, computation and copy reads, and what it leaves.
+- Confirmed: mostly 11 to 20 frames a second in the match and the scenes before it, with 1.3 to 4.5 of 10 seconds waiting for the card. The look at the threads (`[speed]`) came while the match
+  loaded; it is now taken up to three times.
 
 Next: start the game with `tests/game/start_game.py --window` ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
 stays there, in `generated/`, which Git ignores; only `report.json` and

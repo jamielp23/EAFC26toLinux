@@ -39,7 +39,7 @@ def empty(folder):
     """Takes away what an earlier start left."""
     os.makedirs(folder, exist_ok=True)
     for f in os.listdir(folder):
-        if f == 'sheet.png' or (f.startswith('frame-') and f.endswith(('.ppm', '.png'))):
+        if f == 'sheet.png' or (f.startswith(('frame-', 'story-')) and f.endswith(('.ppm', '.png'))):
             os.remove(os.path.join(folder, f))
 
 
@@ -48,6 +48,15 @@ def finish(folder):
     files = sorted(f for f in os.listdir(folder) if f.startswith('frame-') and f.endswith('.ppm'))
     chosen = files if len(files) <= MOST else [files[i * (len(files) - 1) // (MOST - 1)] for i in range(MOST)]
     small, kept = [], 0
+    for f in os.listdir(folder):
+        if f.startswith('story-') and f.endswith('.ppm'):
+            path = os.path.join(folder, f)
+            try:
+                w, h, pixels = read(path)
+                png(path[:-4] + '.png', w, h, [pixels[y * w * 3:(y + 1) * w * 3] for y in range(h)])
+            except ValueError:
+                pass
+            os.remove(path)
     for f in files:
         path = os.path.join(folder, f)
         try:

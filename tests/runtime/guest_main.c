@@ -967,6 +967,19 @@ static __attribute__((noinline)) void copy_from(Object *commands, const struct S
     copy_it(commands, 36, to, (*s)->address);
     checks++;
 }
+// Two functions that nothing calls by name, for recompiler/more_functions.py. The address of the first goes through another register, that of the
+// second is calculated, which only a start that stops there can tell.
+__asm__(".text\n.balign 16\n.hidden call_hidden\n.globl call_hidden\n.type call_hidden, %function\ncall_hidden:\n"
+        "cmp x1, #0x123\n b.eq 5f\n cmp x1, #0x124\n b.eq 5f\n ret\n"  // (called with made-up arguments, it does nothing: tests/game/run_game.py)
+        "5: stp x29, x30, [sp, #-16]!\n mov x29, sp\n tbz x1, #0, 2f\n adrp x9, .Lhidden\n mov x10, x9\n b 1f\n nop\n"
+        "1: add x11, x10, :lo12:.Lhidden\n b 3f\n"
+        "2: adr x9, call_hidden\n ldr w10, 4f\n add x11, x9, x10\n"
+        "3: blr x11\n ldp x29, x30, [sp], #16\n ret\n"
+        "4: .word .Lcalculated - call_hidden\n.balign 16\n"
+        ".Lhidden: sub sp, sp, #16\n str x0, [sp]\n ldr x0, [sp]\n add x0, x0, #5\n cbz x0, .Lelsewhere\n add sp, sp, #16\n ret\n"
+        ".Lcalculated: add x0, x0, #7\n ret\n"
+        ".Lelsewhere: mov x0, #9\n add sp, sp, #16\n ret\n.size call_hidden, .-call_hidden\n");
+extern u64 call_hidden(u64 x, u64 calculated);
 EXPORT int nnMain_mark;
 EXPORT void nnMain(u64 test) {
     u64 o[2];
@@ -1001,6 +1014,7 @@ EXPORT void nnMain(u64 test) {
     print("guest failures: ", failures);
     if (test == 1) NVN(NotThere, 1);
     if (test == 2) *(volatile u64 *)0x7180000000 = 1;  // never mapped
+    if (test == 15 || test == 16) print("hidden functions: ", call_hidden(10, 0x123) * 100 + (test == 16 ? call_hidden(10, 0x124) : 0));
     if (test == 14) {  // the function with that place has returned
         static Place gone;
         extern void leave_place(Place);
