@@ -63,6 +63,20 @@ def card():
     return '[vulkan] /dev/dri: ' + ', '.join(f'{f} ({"may be used" if os.access("/dev/dri/" + f, os.R_OK | os.W_OK) else "may not be used"})' for f in found)
 
 
+def display_opens():
+    """Whether the X server lets this program in. Without its library, the runtime finds out."""
+    try:
+        x = ctypes.CDLL('libX11.so.6')
+    except OSError:
+        return True
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    d = x.XOpenDisplay(None)
+    if d:
+        x.XCloseDisplay(d)
+    return bool(d)
+
+
 def shortened(lines):
     """The beginning and the end; of what lies between, only what says how the time went."""
     if len(lines) <= FIRST + LAST:
@@ -116,6 +130,9 @@ def main():
             sys.exit('What the window needs is missing. In the container: apt install -y libsdl2-2.0-0')
         if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
             sys.exit('There is no display here: the container has to be made for a window, see docs/RUNNING_THE_GAME_CHECK.md, "In a window"')
+        if not os.environ.get('WAYLAND_DISPLAY') and not display_opens():
+            sys.exit('The desktop refuses the window: its key has changed, as it does when the PC starts anew. Leave the container with exit, then in Konsole:\n'
+                     '  cp "$XAUTHORITY" "$HOME/fc26/xauth"\n  podman start -ai fc26-play\nNothing was started, and the last report is still there.')
     run_game.say('1/3 Building the runtime')
     host = runtime_build.build(os.path.join(out, 'runtime'))
     run_game.say('2/3 Linking it with the game (this can take a minute)')
@@ -154,11 +171,7 @@ def main():
     lines = [x for x in lines if not x.startswith('[pixel]')]
     kept = shortened(lines)
     report = os.path.join(out, 'start-report.txt')
-    before = []
-    if os.path.isfile(report):
-        with open(report, encoding='utf-8', errors='replace') as f:
-            before = f.read().splitlines()
-    fault += slow_shaders.summary(lines + before, out, run_game.say)
+    fault += slow_shaders.summary(lines, out, run_game.say)
     with open(report, 'w', encoding='utf-8') as f:
         f.write('\n'.join([f'The program {ended}; {len(lines)} lines', *shaders, *fault, *(x[:600] for x in kept)]) + '\n')
     end = [x for x in lines if x.startswith(('[end]', '[fatal] '))]

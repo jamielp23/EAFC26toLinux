@@ -1,5 +1,7 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -24,6 +26,13 @@ class SlowShaders(unittest.TestCase):
         lines = ['[vulkan] 4.0 s for building pipelines: a.vert b1.frag', '[vulkan] 19.4 s for building pipelines: a.vert c2.frag', '[vulkan] 5.0 s for building pipelines: d.vert b1.frag',
                  '[vulkan] 1.1 s for building pipelines: a.vert e3.frag', '[vulkan] 9.0 s for building pipelines: f.comp', '[vulkan] 166.1 s for building pipelines, 322 times, at most 19.42 s: a.vert g.frag']
         self.assertEqual(slow_shaders.slow_ones(lines), ['c2.frag', 'b1.frag'])
+
+    def test_a_start_that_ended_early(self):
+        with tempfile.TemporaryDirectory() as d:
+            for lines in (['[vulkan] 4.0 s for building pipelines: a.vert b1.frag'], []):  # (no texts: remembered, and still so after the next one)
+                self.assertEqual(slow_shaders.summary(lines, d), [])
+                with open(os.path.join(d, 'slow-shaders.json')) as f:
+                    self.assertEqual(json.load(f), {'waiting': [*slow_shaders.SEEN, 'b1.frag']})
 
     def test_one_thing_changed(self):
         small, search, same = [slow_shaders.CHANGES[c][0](TEXT) for c in list(slow_shaders.CHANGES)[1:4]]

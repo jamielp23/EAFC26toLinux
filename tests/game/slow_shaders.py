@@ -1,6 +1,6 @@
 """Finds out why the graphics driver takes long for some of the game's fragment shaders. start_game.py runs this by itself.
 
-Each one named in a line "... s for building pipelines: ..." of this start or the one before is compiled again on its own, without the driver's
+Each one named in a line "... s for building pipelines: ..." of a start is compiled again on its own, without the driver's
 cache, as it is and with one thing changed at a time. The lines hold times, counts and places in the driver, no shader code. A shader is
 measured once: what came out is kept in slow-shaders.json beside the report.
 """
@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Those of the twenty-ninth start, 17 to 19 seconds each (hashes, no shader code)
+SEEN = ['2f75d0f4b567782c.frag', '55c6ace86b10bdc7.frag', 'b8f314dc92d0566b.frag', 'ba6ea9e8f1adeba8.frag']
 SLOW, MOST, LIMIT = 3, 4, 50  # seconds that count as slow; shaders at a time; seconds for one measurement
 
 
@@ -72,15 +74,17 @@ def measure(program, folder, name, change):
 
 
 def summary(lines, folder, say=print):
-    """Lines for the report. `lines`: this start's, and the last one's report."""
+    """Lines for the report. `lines`: this start's."""
     known_file = os.path.join(folder, 'slow-shaders.json')
     try:
         with open(known_file) as f:
             known = json.load(f)
     except (OSError, ValueError):
         known = {}
+    # A start that ends early has none of their texts: they wait for one that does.
+    waiting = list(dict.fromkeys([*known.get('waiting', SEEN), *slow_ones(lines)]))
     texts = {}
-    for name in slow_ones(lines):
+    for name in waiting:
         try:
             with open(os.path.join(folder, 'shaders', name)) as f:
                 texts[name] = f.read()
@@ -101,8 +105,9 @@ def summary(lines, folder, say=print):
             mine = [(c, r) for (m, c), r in zip(jobs, results) if m == n and r]
             known[n] = [f'[slow] {n}: {counts(texts[n])}', f'[slow] {n}: ' + '; '.join(f'{c}: {r[0]}' for c, r in mine),
                         *(f'[slow] {n} {c}: {x}' for c, r in mine if c in list(CHANGES)[:2] for x in r[1])]
-        with open(known_file, 'w') as f:
-            json.dump(known, f, indent=1)
+    known['waiting'] = [n for n in waiting if n not in known]
+    with open(known_file, 'w') as f:
+        json.dump(known, f, indent=1)
     return [x[:1500] for n in texts for x in known.get(n, [])]
 
 
