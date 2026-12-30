@@ -20,9 +20,13 @@ void graphics_picture_after(double seconds);  // one more, that much later
 void graphics_pictures(const char *folder, double every);  // keeps a picture of the frame shown, every so many seconds
 
 // shaders.cpp: `code` as the game hands it over; `limit` bytes of it may be read. Copied; the work happens on another thread.
-void shader_seen(const uint8_t *code, uint64_t limit, int stage);
+void shader_seen(const uint8_t *code, uint64_t limit, int stage, const uint8_t *constants, uint64_t constants_size);
+// The constants that the compiler put beside the code, with the jump tables: for the next translation (under shader_translator()).
+extern "C" const uint8_t *maxwell_x_constants;
+extern "C" size_t maxwell_x_constants_size;
 void shader_folder(const char *folder);
 // Where a shader's instructions begin and how many bytes they are (0: not found), and a number to know them by.
+uint64_t shader_constants(uint64_t code, uint64_t offset, uint64_t size);  // how many bytes of them can be read
 std::pair<uint64_t, uint64_t> shader_extent(const uint8_t *code, uint64_t limit, int stage);
 uint64_t shader_hash(const uint8_t *code, uint64_t size, int stage);
 std::mutex &shader_translator();  // LASRecomp's keeps its settings in global variables: one at a time

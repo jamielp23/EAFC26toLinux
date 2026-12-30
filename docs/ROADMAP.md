@@ -76,17 +76,22 @@ Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
   an open library for the same hardware. The twenty-ninth start lost none.
 - Confirmed (twenty-ninth start): all 281 shaders translate and are valid. The picture stood still because of the graphics driver: 166.1 of the 193.1
   seconds in command lists went into building 322 pipelines. The slowest six took 17 to 19 seconds each and share four fragment shaders.
-- Probable: the cause is a small local array. RADV's compiler turns an array of up to 64 words that is read at a calculated place into a chain of
-  conditions for each access. Measured with that compiler without the card: a made-up shader with 600 accesses takes 10.1 seconds with 64 words, 0.1 with 128,
-  and is about as long as the game's slow ones. The translator now never makes such an array smaller than 128 words. The game's own shaders have not been
-  measured yet: `tests/game/slow_shaders.py` does that on the owner's PC, with one thing changed at a time.
-- Refuted: that nested code instead of one big switch, or the search in the table of memory, would cure the long builds.
+- Confirmed (thirty-first start, 330 seconds): the title screen is complete with its background, 30 frames a second, and no picture stood still: the
+  driver had the 322 pipelines from the start before in its own cache. No copy was lost.
+- Refuted (measured on the owner's PC): that a small local array makes the four shaders slow. They have none. (Arrays stay at 128 words or more.)
+- Confirmed: these four, alone, take 29 to 36 seconds each, and each was still one big `switch` over all its branches. An earlier entry here called the
+  switch refuted as the cause; that was wrong, since these four had never been turned into nested code.
+- Confirmed with a test shader: a jump through a table (`BRX`) led to the big switch, because the table lies in the shader's constants and the runtime did not pass
+  them to the translator. It does now, and the test shader comes out as nested code with the right results.
+- Probable: that is the reason for the game's four, too. The next report has their new building times, and what is left as a big switch and why.
 - New: pipelines that a start needed are written down (`shaders/compiled/pipelines-*`), and the next start builds them ahead on up to eight threads.
 - Confirmed (twenty-ninth start): the crash in `main+0x4a95b90` is still there with all copies made, so it does not follow from them. The program wrote through a
   register of the PC's processor that held an address of the runtime's own code.
-- Probable: the cause is `longjmp`. When a function of the game calls `setjmp` and goes on in a piece that the translator takes for a function of its own, the
-  translated function had left by a tail call, and `longjmp` came back into a frame of the PC's stack that no longer existed. A test program with that shape
-  crashed in the same way; functions that call `setjmp` now keep their frame, and it passes. That the game's crash is this one shows in the next start.
+- Refuted (thirty-first start): that `longjmp` causes this crash. Functions that call `setjmp` now keep their frame on the PC's stack, which repaired a real
+  fault that a test reproduces, but the game crashed at the same place as before.
+- Unknown: the cause. The next start compiles the file with that function without the optimiser (`SUSPECTS` in `tests/game/find_fault.py`), so that a crash can be
+  put down to one operation. It also lists which instructions can have set the register in the optimised code. If the crash is gone with that, it came from the
+  optimised code and is not solved.
 - Unknown: why the main menu has a black background in the twenty-ninth start's picture, and what the 472 texture numbers without a texture are.
 - Unknown: whether everything that a match needs is there: geometry and tessellation shaders, targets with several layers and samples are not.
 - Unknown: why the pages of the user agreement are slower.

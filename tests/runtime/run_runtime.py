@@ -117,7 +117,7 @@ def main():
 
     shaders = os.path.join(build, 'shaders')
 
-    def start(options, saves=saves, shaders=shaders):
+    def start(options, saves=saves, shaders=shaders, program=program):
         return subprocess.run([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, '--shaders=' + shaders, *options, *files], capture_output=True, text=True, timeout=120)
     early = {}  # endings that were run ahead, two at a time, each with folders of its own
 
@@ -198,6 +198,34 @@ def main():
         if len(lines) < len(wanted) or not all(re.fullmatch(re.escape('[place] ') + w, x) for w, x in zip(wanted, lines)):
             bad += 1
             print(f'FAILED: {what}')
+    # A function whose crash no line explained: the next start has its file without the optimiser, works as before and names the operation
+    crash = start(['--test=8'], os.path.join(build, 'suspect', 'saves'), os.path.join(build, 'suspect', 'shaders'))
+    name = next(re.search(r'f_[0-9a-f]+', x).group() for x in find_fault.summary(crash.stderr.splitlines(), program, code) if 'in the game, ' in x)
+    folder = os.path.join(build, 'suspect-code')
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    file = find_fault.file_of(name, code)
+    shutil.copy(os.path.join(code, file), folder), shutil.copy(os.path.join(build, file + '.o'), folder)
+    known, find_fault.SUSPECTS = find_fault.SUSPECTS, {name: ([], '13')}
+    instead, lines = find_fault.suspects(folder)
+    find_fault.SUSPECTS = known
+    plain = os.path.join(build, 'plain')
+    runtime_build.link([instead.get(os.path.join(folder, os.path.basename(o)), o) for o in objects] + runtime_build.build(os.path.join(build, 'host')), plain)
+    own = os.path.join(build, 'suspect', 'saves-2'), os.path.join(build, 'suspect', 'shaders-2')
+    whole, again = start(['--press=0.1:A,900+10:PLUS'], *own, plain), start(['--test=8'], *own, plain)
+    lines += find_fault.summary(again.stderr.splitlines(), plain, folder)
+    text = '\n'.join(lines)
+    if len(instead) != 1 or whole.returncode or 'guest failures: 0\n' not in whole.stderr or not re.search(r'without the optimiser\n.* calls of setjmp', text) or not re.search(r'in the game, ' + name + r'\n\[place\] crashed: .*ea = x\[\d+\] \+ 0x2; .*LD16', text):
+        bad += 1
+        print('FAILED: a function without the optimiser')
+    # Which registers point into the program
+    table = find_fault.symbols(program)
+    at = next(x for x in table if x[0] == 'hle_nvnTextureGetWidth')
+    text = find_fault.pointers([f'[fatal] memory fault at address 1, host code {0x5000 + 0x100:x}', f'[fatal]   host 8 0 9 10 10 20 11 7 12 1 13 {at[1] + 3 + 0x5000:x} 14 0 15 0'], table, 0x100)
+    if len(text) != 1 or 'register 13 holds a place in the program: hle_nvnTextureGetWidth+0x3 ' not in text[0]:
+        bad += 1
+        print('FAILED: registers that point into the program:', text)
+    print('\n'.join('    ' + x for x in lines))
     r = run('a copy without an address', ['--test=13'], 0, r'left out: 0x24 bytes from 0 to 0x\w+ \(buffer "some buffer" of 0x200 bytes, \+0x10\)', r'\[nvn\]   called nvnBufferSetDebugLabel', r'another one: 0x40 bytes from 0x82c800 to 0x\w+ \(buffer "some buffer"', r'ATTENTION: 2 copies')
     lines = find_fault.looked(r.stderr.splitlines(), os.path.join(build, 'code')) if r else []
     print('\n'.join('    ' + x for x in lines))

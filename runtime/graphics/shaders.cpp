@@ -23,7 +23,7 @@ namespace nx {
 namespace {
 constexpr const char *kStage[6] = {"vert", "frag", "geom", "tesc", "tese", "comp"};
 constexpr uint64_t kMost = 0x40000;  // bytes of one shader; the translator reads no more than 65,536 instructions either
-struct Job { std::vector<uint8_t> code; int stage; uint64_t hash; };
+struct Job { std::vector<uint8_t> code; int stage; uint64_t hash; std::vector<uint8_t> constants; };
 std::mutex g_lock;
 std::condition_variable g_more;
 std::deque<Job> g_jobs;
@@ -114,6 +114,23 @@ std::string reason(std::string e) {  // the same for all shaders with the same t
     return e;
 }
 
+// Shaders whose branches stayed one big switch, on which a driver can spend half a minute, by the instructions that can be the reason
+std::map<std::string, unsigned> g_switches;
+void why_switch(const Job &job) {
+    std::set<std::string> found;
+    for (uint64_t at = job.stage == STAGE_COMPUTE ? 0 : 0x80; at + 8 <= job.code.size(); at += 8) {
+        if (at / 8 % 4 == 0) continue;
+        const unsigned op = unsigned(word(job.code.data() + at) >> 52);
+        for (const auto &[code, name] : {std::pair{0xE20u, "JMX"}, {0xE21u, "JMP"}, {0xE22u, "JCAL"}, {0xE25u, "BRX"}, {0xE26u, "CAL"}, {0xE27u, "PRET"}, {0xE32u, "RET"}})
+            if (op == code) found.insert(name);
+    }
+    std::string s = kStage[job.stage];
+    for (const std::string &f : found) s += " " + f;
+    if (found.contains("BRX")) s += job.constants.empty() ? " without constants" : " with constants";
+    std::lock_guard l(g_lock);
+    g_switches[s]++;
+}
+
 void work() {
     for (;;) {
         std::unique_lock l(g_lock);
@@ -134,8 +151,10 @@ void work() {
             {
                 std::lock_guard one(shader_translator());
                 maxwell_gmem_base = GUEST_LO, maxwell_gmem_size = 0x320000000, maxwell_const_data = nullptr, maxwell_const_size = 0;
+                maxwell_x_constants = job.constants.empty() ? nullptr : job.constants.data(), maxwell_x_constants_size = job.constants.size();
                 s = maxwell_translate(job.code.data(), size, job.stage, &key);
             }
+            if (s->msl && std::strstr(s->msl, "switch (pc)")) why_switch(job);
             if (!s->msl) why = reason(s->error[0] ? s->error : "no reason given");
         } else {
             why = std::string("no translation for this stage: ") + kStage[job.stage];
@@ -182,13 +201,16 @@ std::pair<uint64_t, uint64_t> shader_extent(const uint8_t *code, uint64_t limit,
     if (start == ~0ull) return {0, 0};
     return {start, end_of(code + start, std::min(limit - start, kMost), stage)};
 }
+uint64_t shader_constants(uint64_t code, uint64_t offset, uint64_t size) {
+    return offset && size ? std::min<uint64_t>({size, 0x10000, memory_after(code + offset)}) : 0;
+}
 uint64_t shader_hash(const uint8_t *code, uint64_t size, int stage) {
     uint64_t h = 0xcbf29ce484222325 ^ uint64_t(stage);
     for (uint64_t i = 0; i < size; i++) h = (h ^ code[i]) * 0x100000001b3;
     return h;
 }
 
-void shader_seen(const uint8_t *code, uint64_t limit, int stage) {
+void shader_seen(const uint8_t *code, uint64_t limit, int stage, const uint8_t *constants, uint64_t constants_size) {
     const auto [start, size] = shader_extent(code, limit, stage);
     code += start;
     const uint64_t h = shader_hash(code, size, stage);
@@ -198,7 +220,7 @@ void shader_seen(const uint8_t *code, uint64_t limit, int stage) {
     static bool started = false;
     if (!started) started = true, std::thread(work).detach();
     g_count[stage].seen++;
-    g_jobs.push_back({{code, code + size}, stage, h});
+    g_jobs.push_back({{code, code + size}, stage, h, {constants, constants + constants_size}});
     g_more.notify_one();
 }
 
@@ -215,6 +237,7 @@ void shader_report() {
         if (g_count[i].seen)
             LOG("[shaders] %s: %u different ones, %u translated, %u of them use memory by address\n", kStage[i], g_count[i].seen, g_count[i].translated, g_count[i].memory);
     if (!g_jobs.empty()) LOG("[shaders] %zu not looked at yet\n", g_jobs.size());
+    for (const auto &[k, n] : g_switches) LOG("[shaders] branches left as one big switch, %u times: %s\n", n, k.c_str());
     std::string s;
     for (const auto &[k, v] : g_handles) s += "  " + k + " x" + std::to_string(v);
     if (!s.empty()) LOG("[shaders] textures and images named by a register:%s\n", s.substr(0, 520).c_str());

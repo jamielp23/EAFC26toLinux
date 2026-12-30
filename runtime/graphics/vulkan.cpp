@@ -639,7 +639,7 @@ VkDescriptorSet stage_set() {
 }
 
 // ---- shaders
-struct Code { uint64_t hash = 0; std::vector<uint8_t> words; };
+struct Code { uint64_t hash = 0; std::vector<uint8_t> words, constants; };
 struct Program { Code code[6]; };  // what NvnProgram::backend points to
 struct Shader { ShaderInfo *info = nullptr; VkShaderModule module = {}; uint64_t text = 0;  /* its GLSL's hash, which names its files */ std::string name; bool reaches = false, writes = false; };  // memory by address
 std::map<std::string, Shader> g_shaders;
@@ -683,6 +683,7 @@ Shader *shader(const Code &code, int stage, ShaderKey key) {
         const Timed timed(g_translating, &s.name);
         std::lock_guard l(shader_translator());
         maxwell_gmem_base = GUEST_LO, maxwell_gmem_size = 0x320000000, maxwell_const_data = nullptr, maxwell_const_size = 0;
+        maxwell_x_constants = code.constants.empty() ? nullptr : code.constants.data(), maxwell_x_constants_size = code.constants.size();
         s.info = maxwell_translate(code.words.data(), code.words.size() - 64, stage, &key);
     }
     if (!s.info || !s.info->msl) { g_failed++; return nullptr; }
@@ -1765,6 +1766,8 @@ void vulkan_program(NvnProgram *p) {
         const auto *code = reinterpret_cast<const uint8_t *>(s.code_addr) + start;
         own->code[i].hash = shader_hash(code, size, i);
         own->code[i].words.assign(code, code + size);
+        const auto *constants = reinterpret_cast<const uint8_t *>(s.code_addr + s.const_offset);
+        own->code[i].constants.assign(constants, constants + shader_constants(s.code_addr, s.const_offset, s.const_size));
         own->code[i].words.resize(size + 64);  // (the translator reads whole bundles)
     }
     p->backend = own;

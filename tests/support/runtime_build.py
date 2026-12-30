@@ -76,6 +76,12 @@ CORRECTIONS = {'kernel.c': [(
     'nvn/maxwell/translate.c': [
         # Branches as nested ifs and loops, as LASRecomp has it on AMD: compilers take many times longer over one big switch in a loop
         ('bool maxwell_glsl_structured;', 'bool maxwell_glsl_structured = true;'),
+        # A jump table lies in the shader's constants. LASRecomp takes them from behind the code; here they are given (maxwell_x_constants), because
+        # the code alone is passed on. Without its table, every instruction is a possible target, and the driver needs half a minute.
+        ('static bool brx_table_labels(', 'const uint8_t *maxwell_x_constants; size_t maxwell_x_constants_size;\nstatic bool brx_table_labels('),
+        ('if (all || const_offset >= 0x10000 || const_offset < 0x80) return false;', 'if (all || !maxwell_x_constants) return false;'),
+        ('    int64_t limit = table + 4 * 256;', '    int64_t limit = table + 4 * 256;\n    if (limit > (int64_t)maxwell_x_constants_size) limit = (int64_t)maxwell_x_constants_size;'),
+        ('const uint8_t *tab = blob + const_offset + table;', 'const uint8_t *tab = maxwell_x_constants + table;'),
         # AMD's driver turns an array of up to 64 words that is read at a calculated place into a chain of conditions for each access, and
         # then needs time that grows with the square of their number: 600 accesses took 10 s, with 128 words 0.1 s
         ('        if (declared > need) need = declared;', '        if (declared > need) need = declared;\n        if (need < 512) need = 512;'),

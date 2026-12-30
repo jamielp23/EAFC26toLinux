@@ -10,9 +10,14 @@ import subprocess
 import sys
 import tempfile
 
+import machine_code
 import run_game
 
 STEPS = 8
+# Functions whose crash no line explained. Their files are compiled without the optimiser for the next start (start_game.py): each operation
+# then has its own machine code, and the report can name it. If the crash is gone with that, it came from the optimised code and is NOT solved.
+# With each, the machine instructions at which the optimised version crashed, to look at them again.
+SUSPECTS = {'f_7004a95b90': (['or (%rcx),%rax', 'mov %rax,0x0(%r13)'], '13')}
 SET = r'c->x\[(\d+)\]\s*=(?!=)'
 
 
@@ -90,33 +95,86 @@ def machine(program, start, place):
     return [('crashed, machine: ' if i == at else 'machine: ') + ' '.join(lines[i].split()) for i in range(max(0, at - 6), at + 1)]
 
 
+def pointers(log, table, place):
+    """The host's registers that point into the program itself, by name."""
+    text = '\n'.join(x for x in log if x.startswith('[fatal]   host '))
+    code = next((int(m[1], 16) for x in log if (m := re.search(r', host code ([0-9a-f]+)$', x))), 0)
+    out = []
+    for name, value in re.findall(r'\b(ax|bx|cx|dx|si|di|bp|sp|8|9|1[0-5]) ([0-9a-f]+)', text):
+        at = int(value, 16) - (code - place)
+        found = next((x for x in table if x[1] <= at < x[1] + x[2]), None)
+        if found:
+            title = output('c++filt', found[0]).strip()[:120]
+            out.append(f'register {name} holds a place in the program: {title}+{at - found[1]:#x} (of {found[2]:#x})')
+    return out
+
+
+def suspects(folder, say=print):
+    """Compiles the files of SUSPECTS without the optimiser. Returns ({object: object to link instead of it}, lines for the report)."""
+    instead, out = {}, []
+    inc = [x for d in run_game.INCLUDE for x in ('-I', d)]
+    for name, (pattern, register) in SUSPECTS.items():
+        file = file_of(name, folder)
+        if not file:
+            continue
+        c = os.path.join(folder, file)
+        o, plain = c + '.o', c + '.plain.o'
+        try:
+            insns = machine_code.disassemble(o, name)
+            places = machine_code.like(insns, pattern)
+            out.append(f'{name}: {len(insns)} machine instructions, {len(places)} places like the one of the crash')
+            for p in places[:3]:
+                out += machine_code.origin(insns, p, register)
+            if not os.path.exists(plain) or os.path.getmtime(plain) <= max(os.path.getmtime(c), os.path.getmtime(o)):
+                say(f'  Compiling {file} without the optimiser, to find the place of a crash')
+                subprocess.run(['clang', *run_game.CFLAGS, '-O0', *inc, '-c', c, '-o', plain + '.part'], check=True, capture_output=True)
+                os.replace(plain + '.part', plain)
+            instead[o] = plain
+            out.append(f'{name}: this start has its file without the optimiser')
+        except (OSError, subprocess.CalledProcessError) as e:
+            out.append(f'{name}: not looked at: {type(e).__name__}')
+        with open(c) as f:
+            text = f.read()
+        body = text[text.index(f'\nvoid {name}(Cpu *c) {{'):]
+        body = body[:body.find('\n}\n')]
+        out.append(f'{name}: {body.count(chr(10))} lines, {body.count("_setjmp(")} calls of setjmp, {body.count("musttail")} jumps out')
+    return instead, ['[suspect] ' + x for x in out]
+
+
+def file_of(name, folder):
+    """The C file with this function."""
+    for file in sorted(os.listdir(folder)):
+        if re.fullmatch(r'\w+_\d+\.c', file):
+            with open(os.path.join(folder, file)) as f:
+                if f'\nvoid {name}(Cpu *c) {{' in f.read():
+                    return file
+    return None
+
+
 def in_game(name, offset, size, folder):
     """The lines of the C file with this function and the index of the one at `offset`; or a text that says why not."""
-    for file in sorted(os.listdir(folder)):
-        if not re.fullmatch(r'\w+_\d+\.c', file):
-            continue
-        with open(os.path.join(folder, file)) as f:
-            text = f.read()
-        if f'\nvoid {name}(Cpu *c) {{' not in text:
-            continue
-        inc = [x for d in run_game.INCLUDE for x in ('-I', d)]
-        with tempfile.TemporaryDirectory(dir=folder) as t:
-            o = os.path.join(t, 'lines.o')
-            for flags in ([], ['-O0']):
-                subprocess.run(['clang', *run_game.CFLAGS, *flags, *inc, '-gline-tables-only', '-c', os.path.join(folder, file), '-o', o], check=True, capture_output=True)
-                start, now = next(((a, s) for n, a, s in symbols(o) if n == name), (0, 0))
-                if now == size:
-                    break
-            else:
-                return 'the function came out different with line numbers, so the place is not known'
-            where = output('addr2line', '-i', '-e', o, hex(start + offset)).split()
-        lines = text.split('\n')
-        for w in where:  # (from the innermost inlined function outwards)
-            path, _, number = w.partition(':')
-            if os.path.basename(path) == file and number.isdigit() and int(number):
-                return lines, int(number) - 1
-        return 'no line belongs to this place'
-    return 'its C file was not found'
+    file = file_of(name, folder)
+    if not file:
+        return 'its C file was not found'
+    with open(os.path.join(folder, file)) as f:
+        text = f.read()
+    inc = [x for d in run_game.INCLUDE for x in ('-I', d)]
+    with tempfile.TemporaryDirectory(dir=folder) as t:
+        o = os.path.join(t, 'lines.o')
+        for flags in ([], ['-O0']):
+            subprocess.run(['clang', *run_game.CFLAGS, *flags, *inc, '-gline-tables-only', '-c', os.path.join(folder, file), '-o', o], check=True, capture_output=True)
+            start, now = next(((a, s) for n, a, s in symbols(o) if n == name), (0, 0))
+            if now == size:
+                break
+        else:
+            return 'the function came out different with line numbers, so the place is not known'
+        where = output('addr2line', '-i', '-e', o, hex(start + offset)).split()
+    lines = text.split('\n')
+    for w in where:  # (from the innermost inlined function outwards)
+        path, _, number = w.partition(':')
+        if os.path.basename(path) == file and number.isdigit() and int(number):
+            return lines, int(number) - 1
+    return 'no line belongs to this place'
 
 
 def looked(log, folder):
@@ -167,7 +225,10 @@ def summary(log, program, folder):
             elif re.fullmatch(r'f_[0-9a-f]+', name):
                 out.append(f'in the game, {name}')
                 found = in_game(name, p - start, size, folder)
-                out += [found, *machine(program, start, p)] if isinstance(found, str) else origin(*found)
+                out += origin(*found) if not isinstance(found, str) else [found, *machine(program, start, p)]
+                out += pointers(log, table, p)
+                if isinstance(found, str) and (m := re.search(r'\(%r(1[0-5]|[89]|[a-ds][ipx])\)$', machine(program, start, p)[-1])):
+                    out += machine_code.origin(machine_code.disassemble(program, name), p, m[1])
             elif name:
                 line = output('addr2line', '-e', program, hex(p)).split()[0]
                 called = output('c++filt', name).strip()

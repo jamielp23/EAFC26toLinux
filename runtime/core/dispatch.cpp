@@ -80,11 +80,13 @@ struct HostPlace { jmp_buf at; };
 struct Mark { uint64_t buffer, sp, back; std::unique_ptr<HostPlace> host; };
 thread_local std::vector<Mark> t_marks;
 thread_local const Mark *t_landing;  // longjmp is under way
+thread_local uint64_t t_landings, t_landed;  // how often on this thread, and where last
 
 [[noreturn]] void land(Cpu *c) {
     const Mark *m = t_landing;
     t_landing = nullptr;
     c->x[30] = m->back;
+    t_landings++, t_landed = m->back;
     _longjmp(m->host->at, 1);
 }
 
@@ -137,6 +139,7 @@ void on_fault(int sig, siginfo_t *info, void *context) {
     if (sig == SIGSEGV) LOG("[fatal]   %s\n", g(REG_ERR) & 16 ? "running code" : g(REG_ERR) & 2 ? "writing" : "reading");
     LOG("[fatal]   host ax %llx bx %llx cx %llx dx %llx si %llx di %llx bp %llx sp %llx\n", g(REG_RAX), g(REG_RBX), g(REG_RCX), g(REG_RDX), g(REG_RSI), g(REG_RDI), g(REG_RBP), g(REG_RSP));
     LOG("[fatal]   host 8 %llx 9 %llx 10 %llx 11 %llx 12 %llx 13 %llx 14 %llx 15 %llx\n", g(REG_R8), g(REG_R9), g(REG_R10), g(REG_R11), g(REG_R12), g(REG_R13), g(REG_R14), g(REG_R15));
+    if (t_landings) LOG("[fatal]   this thread did %llu longjmps, the last one to %s\n", (unsigned long long)t_landings, describe(t_landed).c_str());
     rt_fatal_trace();
 }
 

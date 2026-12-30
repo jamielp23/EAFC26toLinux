@@ -1,7 +1,7 @@
 // Host side of run_shaders.py.
-//   shader_host translate <words> <out.comp or .frag>     a shader's instructions (a fragment shader's with its header) -> GLSL, through the runtime's translator
+//   shader_host translate <words> <out.comp or .frag> [constants for c1]     a shader's instructions (a fragment shader's with its header) -> GLSL, through the runtime's translator
 //   shader_host run <shader.spv> <constants> [invocations in the group]     runs it once on the first Vulkan device, with the pools below, and prints the output image.
-//                                                constants: 256 bytes for c2, then 256 for c3
+//                                                constants: 256 bytes for c2, then 256 for c3 and 256 for c1
 // Pools: textures 0 (2D, 8x8, two levels), 1 (2D array, 4x4x3), 2 (depth, 4x4), 3 (whole numbers, 4x4); images 5 (RGBA8), 6 (16-bit whole
 // numbers), 7 (a buffer), 8 (2D array), 9 (for atomics), 10 (the output); samplers 0 (nearest), 1 (compares: reference <= texel).
 #include <vulkan/vulkan.h>
@@ -16,6 +16,8 @@
 #include <vector>
 extern "C" {
 #include "shader.h"
+extern const uint8_t *maxwell_x_constants;
+extern size_t maxwell_x_constants_size;
 }
 
 namespace {
@@ -123,7 +125,7 @@ int run(const char *spirv, const char *constants, uint32_t wide) {
     // Set 0: constant buffers, the binding is the number. Set 3: the pools (runtime/graphics/maxwell_extra.inc).
     constexpr uint32_t kMany = 16;
     std::vector<VkDescriptorSetLayoutBinding> of[4];
-    for (uint32_t i : {2u, 3u}) of[0].push_back({i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+    for (uint32_t i : {1u, 2u, 3u}) of[0].push_back({i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
     for (uint32_t i = 0; i < 35; i++) {
         const VkDescriptorType t = i < 16 ? i % 8 == 7 ? VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i == 16 ? VK_DESCRIPTOR_TYPE_SAMPLER
                                  : (i - 17) % 6 == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -154,13 +156,13 @@ int run(const char *spirv, const char *constants, uint32_t wide) {
         const VkDescriptorImageInfo i{VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
         write(3, binding, at, &i, nullptr, nullptr);
     };
-    const Buffer cb = make_buffer(0x20000, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    const Buffer cb = make_buffer(0x30000, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     const std::vector<char> words = contents(constants);
-    need(words.size() == 512, "512 bytes of constants");
-    for (uint32_t i = 0; i < 2; i++) {
+    need(words.size() == 768, "768 bytes of constants");
+    for (uint32_t i = 0; i < 3; i++) {
         std::memcpy(static_cast<char *>(cb.data) + i * 0x10000, words.data() + i * 256, 256);
         const VkDescriptorBufferInfo b{cb.buffer, i * 0x10000, 0x10000};
-        write(0, 2 + i, 0, nullptr, &b, nullptr);
+        write(0, i == 2 ? 1 : 2 + i, 0, nullptr, &b, nullptr);
     }
 
     const VkImageUsageFlags kSampled = VK_IMAGE_USAGE_SAMPLED_BIT, kStorage = VK_IMAGE_USAGE_STORAGE_BIT;
@@ -245,6 +247,8 @@ int main(int argc, char **argv) {
     ShaderKey key = {};
     key.glsl = 1;
     maxwell_const_data = nullptr;
+    const std::vector<char> constants = argc > 4 ? contents(argv[4]) : std::vector<char>();
+    if (argc > 4) maxwell_x_constants = reinterpret_cast<const uint8_t *>(constants.data()), maxwell_x_constants_size = constants.size();
     ShaderInfo *s = maxwell_translate(reinterpret_cast<uint8_t *>(code.data()), size, std::string_view(argv[3]).ends_with(".frag") ? STAGE_FRAGMENT : STAGE_COMPUTE, &key);
     if (!s->msl) return std::fprintf(stderr, "not translated: %s\n", s->error), 1;
     std::ofstream(argv[3]) << s->msl;

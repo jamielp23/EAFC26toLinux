@@ -137,7 +137,8 @@ def main():
     host = runtime_build.build(os.path.join(out, 'runtime'))
     run_game.say('2/3 Linking it with the game (this can take a minute)')
     program = os.path.join(out, 'start')
-    runtime_build.link([os.path.join(out, f + '.o') for f in sorted(code)] + host, program)
+    instead, suspects = find_fault.suspects(out, run_game.say)
+    runtime_build.link([instead.get(o, o) for f in sorted(code) for o in [os.path.join(out, f + '.o')]] + host, program)
     run_game.say(f'3/3 Starting the game, for at most {a.seconds} seconds')
     seen = os.path.join(out, 'pictures')
     pictures.empty(seen)
@@ -167,6 +168,7 @@ def main():
         shaders += [card(), f'[start] {pictures.finish(seen)} pictures of frames kept']
         stats = [m['stats'] for m in json.load(f)]
         shaders.append(f"[start] setjmp is marked in {sum(m.get('setjmp', 0) for m in stats)} places; {sum(m.get('setjmp_pieces', 0) for m in stats)} jumps from there into another piece of the function")
+    fault += suspects
     fault += [x[:900] for x in lines if x.startswith('[pixel]')][:1500]
     lines = [x for x in lines if not x.startswith('[pixel]')]
     kept = shortened(lines)

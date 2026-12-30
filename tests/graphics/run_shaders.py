@@ -279,6 +279,31 @@ def branches():
     return s
 
 
+def table():
+    """A switch over a jump table that lies in the constants (c1), as compilers make it: LDC, BRX, and cases that each go to the end. Two of them in a row."""
+    s = Shader()
+    s.constants = []
+    place = lambda i: (i + i // 3 + 1) * 8  # noqa: E731
+    s.let(41, 0), s.number(42, TEXTURE(10, True))
+    for value in (2, 0):
+        start = len(s.constants)
+        s.let(0, value * 4), s.let(8, 1)
+        s.op(0xEF94, (0, 1), (8, 0), (20, start * 4 + 16), (36, 1))  # LDC r1, c1[r0 + ...]
+        brx = len(s.words)
+        s.words.append(0xE250 << 48 | 7 << 16 | 1 << 8 | 0xF)
+        ends, targets = [], []
+        for case in range(4):
+            targets.append(place(len(s.words)) - place(brx) - 8)
+            s.let(8, 100 + case)
+            ends.append(len(s.words)), s.words.append(0)
+        for i in ends:
+            s.words[i] = 0xE240 << 48 | 7 << 16 | 0xF | ((place(len(s.words)) - place(i) - 8) & 0xFFFFFF) << 20
+        s.constants += targets
+        s.out('a switch', 8, 100 + value)
+    s.constants = [0] * 4 + s.constants
+    return s
+
+
 def votes():
     """VOTE among four invocations, of which only the first says yes. Each writes the same results."""
     s = Shader()
@@ -323,12 +348,15 @@ def main():
     subprocess.run(['clang++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-missing-field-initializers', '-I', headers, os.path.join(HERE, 'shader_host.cpp'),
                     at('translate.o'), '-lvulkan', '-o', at('shader_host')], check=True)
     bad = []
-    for name, s, group in (('one', program(), 1), ('branches', branches(), 1), ('votes', votes(), 4)):
+    for name, s, group in (('one', program(), 1), ('branches', branches(), 1), ('table', table(), 1), ('votes', votes(), 4)):
         with open(at(name + '.words'), 'wb') as f:
             f.write(s.code())
+        c1 = struct.pack(f'<{len(s.constants)}i', *s.constants) if hasattr(s, 'constants') else b''
+        with open(at(name + '.c1'), 'wb') as f:
+            f.write(c1)
         with open(at(name + '.constants'), 'wb') as f:
-            f.write(struct.pack('<64I', *s.numbers, *[0] * (64 - len(s.numbers))) + bytes(256))
-        subprocess.run([at('shader_host'), 'translate', at(name + '.words'), at(name + '.comp')], check=True)
+            f.write(struct.pack('<64I', *s.numbers, *[0] * (64 - len(s.numbers))) + bytes(256) + c1.ljust(256, b'\0'))
+        subprocess.run([at('shader_host'), 'translate', at(name + '.words'), at(name + '.comp'), *([at(name + '.c1')] if c1 else [])], check=True)
         with open(at(name + '.comp')) as f:
             if 'switch (pc)' in f.read():
                 bad.append('a state machine')

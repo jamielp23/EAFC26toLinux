@@ -80,7 +80,8 @@ void shaders(const uint64_t *x) {  // (program, count, data)
         // How much may be read: up to the constants behind it, if that is where they are, and never past the mapped memory.
         uint64_t limit = 0x40000;
         if (s.const_size && s.const_offset > 0x80 && s.const_offset < limit) limit = s.const_offset;
-        shader_seen(reinterpret_cast<const uint8_t *>(s.code_addr), std::min(limit, memory_after(s.code_addr)), i);
+        shader_seen(reinterpret_cast<const uint8_t *>(s.code_addr), std::min(limit, memory_after(s.code_addr)), i,
+                    reinterpret_cast<const uint8_t *>(s.code_addr + s.const_offset), shader_constants(s.code_addr, s.const_offset, s.const_size));
     }
 }
 
