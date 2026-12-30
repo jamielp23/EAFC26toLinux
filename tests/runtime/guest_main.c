@@ -993,6 +993,7 @@ EXPORT void nnMain(u64 test) {
         NVN(BufferBuilderSetDefaults, &builder), NVN(BufferBuilderSetStorage, &builder, &pool, 0x100ull, 0x200ull), NVN(BufferInitialize, &buffer, &builder);
         NVN(BufferSetDebugLabel, &buffer, "some buffer");
         copy_from(&commands, &source, (u64)pool_memory + 0x110);
+        NVN(CommandBufferCopyBufferToBuffer, &commands, 0x82C800ull, (u64)pool_memory + 0x110, 64ull, 0);
     }
     if (test == 12) {
         static Object builder, far;

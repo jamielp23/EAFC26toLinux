@@ -27,6 +27,7 @@ uint64_t memory_reserve(uint64_t size);                          // addresses wi
 void memory_release(uint64_t addr, uint64_t size);
 bool memory_alias(uint64_t to, uint64_t from, uint64_t size);    // addresses in such a range stand for guest memory; from = 0: none again
 struct AliasPiece { uint64_t at, size, real; };
+constexpr uint64_t kLowest = 0x1000000000;  // no address below it stands for anything of the program's
 std::vector<AliasPiece> memory_pieces();                          // all such ranges that stand for memory
 uint64_t memory_real(uint64_t addr, uint64_t *run);              // the guest memory behind an address of the graphics processor, or 0
 void memory_copy(uint64_t to, uint64_t from, uint64_t size);     // between such addresses
@@ -47,6 +48,7 @@ std::string describe(uint64_t guest_address);  // "sdk!nn::...+0x10" as far as i
 [[noreturn]] void jump_back(Cpu *c, const char *name);  // longjmp
 void look_back(int argument, const char *what);  // notes who passed this argument, for tests/game/find_fault.py
 std::string host_place(uint64_t pc);  // translated function around a host address; empty: none
+void print_host_calls(const char *tag);  // the last host functions that this thread called
 void print_calls();  // host functions and system calls used so far
 [[noreturn]] void stop(int status);  // report and end the process, whatever the other threads do
 

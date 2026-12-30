@@ -192,7 +192,7 @@ def main():
         if len(lines) < len(wanted) or not all(re.fullmatch(re.escape('[place] ') + w, x) for w, x in zip(wanted, lines)):
             bad += 1
             print(f'FAILED: {what}')
-    r = run('a copy without an address', ['--test=13'], 0, r'left out: 0x24 bytes from 0 to 0x\w+ \(buffer "some buffer" of 0x200 bytes, \+0x10\)', r'ATTENTION: 1 copies')
+    r = run('a copy without an address', ['--test=13'], 0, r'left out: 0x24 bytes from 0 to 0x\w+ \(buffer "some buffer" of 0x200 bytes, \+0x10\)', r'\[nvn\]   called nvnBufferSetDebugLabel', r'another one: 0x40 bytes from 0x82c800 to 0x\w+ \(buffer "some buffer"', r'ATTENTION: 2 copies')
     lines = find_fault.looked(r.stderr.splitlines(), os.path.join(build, 'code')) if r else []
     print('\n'.join('    ' + x for x in lines))
     if not re.search(r'its own argument\n\[look\] passed on by the call before 0x\w+\n(.*\n)*.*before: .*ea = x\[\d+\] \+ 0x8; .*LD64\(ea\)', '\n'.join(lines)):

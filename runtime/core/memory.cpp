@@ -15,7 +15,7 @@ ProcessInfo g_process;
 
 namespace {
 // Where MapPhysicalMemory puts things: as large as on the console with 39-bit addresses, so outside the window of rt.h. Only addresses.
-constexpr uint64_t kAlias = 0x1000000000, kAliasSize = 0x1000000000;
+constexpr uint64_t kAlias = kLowest, kAliasSize = 0x1000000000;
 constexpr uint64_t kPage = 0x1000, kApplicationMemory = 0xCD500000;  // (what an application gets on the console)
 enum Type : uint32_t { kFree = 0, kCode = 3, kCodeData = 4, kNormal = 5, kShared = 6, kStackMemory = 0xB, kThreadLocal = 0xC,
                       kInaccessible = 0x10 };  // (the host's own part of the window)

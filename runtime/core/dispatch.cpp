@@ -207,6 +207,14 @@ void look_back(int argument, const char *what) {
     }
 }
 
+void print_host_calls(const char *tag) {
+    for (unsigned i = t_host_count > kHostCalls ? t_host_count - kHostCalls : 0; i < t_host_count; i++) {
+        const HostCall &h = t_host[i % kHostCalls];
+        LOG("%s   called %s(%llx, %llx, %llx, %llx) from %s\n", tag, h.name, (unsigned long long)h.x[0], (unsigned long long)h.x[1], (unsigned long long)h.x[2],
+            (unsigned long long)h.x[3], describe(h.from).c_str());
+    }
+}
+
 void print_calls() {
     const uint64_t n = g_last_count;
     for (uint64_t i = n > kCalls ? n - kCalls : 0; i < n; i++) {
@@ -336,11 +344,7 @@ void rt_fatal_trace(void) {
             LOG("[fatal]   x%-2d %016llx %016llx %016llx %016llx\n", i, (unsigned long long)c->x[i], (unsigned long long)c->x[i + 1], (unsigned long long)c->x[i + 2],
                 (unsigned long long)(i + 3 < 31 ? c->x[i + 3] : 0));
     }
-    for (unsigned i = t_host_count > kHostCalls ? t_host_count - kHostCalls : 0; i < t_host_count; i++) {
-        const HostCall &h = t_host[i % kHostCalls];
-        LOG("[fatal]   called %s(%llx, %llx, %llx, %llx) from %s\n", h.name, (unsigned long long)h.x[0], (unsigned long long)h.x[1], (unsigned long long)h.x[2],
-            (unsigned long long)h.x[3], describe(h.from).c_str());
-    }
+    print_host_calls("[fatal]");
     plat_print_backtrace();
     stop(3);
 }

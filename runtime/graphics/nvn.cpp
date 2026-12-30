@@ -173,7 +173,7 @@ constexpr struct { const char *name; HostFn fn; } kViews[] = {
 };
 
 // ---- virtual memory pools: a range of addresses to which the program gives memory of other pools, piece by piece. LASRecomp's game has none.
-constexpr uint32_t kVirtual = 0x200;
+constexpr uint32_t kNoProcessor = 1, kVirtual = 0x200;
 std::map<uint64_t, NvnPool *> g_pools;  // by the program's object; g_lock
 unsigned g_virtual_pools, g_mapped, g_unmapped;
 
@@ -204,9 +204,19 @@ void pool_ends(Cpu *c) {
     }
     original(c);
 }
+std::atomic<unsigned> g_odd_maps;  // real memory that was asked for although its flags keep the processor out: it is given
 void pool_map(Cpu *c) {  // (the processor has no access to a virtual pool)
     const NvnPool *p = HOST(NvnPool, c->x[0]);
     c->x[0] = p->flags & kVirtual ? 0 : p->storage;
+    if (!(p->flags & kVirtual) && p->flags & kNoProcessor) g_odd_maps++;
+}
+// The same for a buffer in one. FC 26 depends on it: it adds the distance from here to a buffer's address, which has to be the whole address.
+void buffer_map(Cpu *c) {
+    static const HostFn original = theirs("nvnBufferMap");
+    const NvnPool *p = HOST(NvnPool, LD64(c->x[0] + 8));  // (LASRecomp's layout: pool at 8)
+    if (p && p->flags & kVirtual) { c->x[0] = 0; return; }
+    if (p && p->flags & kNoProcessor) g_odd_maps++;
+    original(c);
 }
 // (pool, how many, requests). The layout of a request is assumed: nothing public that is at hand describes it. So everything is checked.
 struct Mapping { uint64_t pool, from, to, size; uint32_t storage_class, padding; };
@@ -233,20 +243,23 @@ void pool_map_virtual(Cpu *c) {
     c->x[0] = 1;
 }
 
-// A copy from or to no address at all, which FC 26 asks for: the console's graphics processor could not do it either. It is left out, and
-// the report says so and who asked for it.
+// A copy from or to an address where nothing of the program's can be: the console's graphics processor could not do it either, so it is a sign of
+// something wrong before it. It is left out, and the report says so, who asked for it, and with what.
 std::atomic<unsigned> g_no_address;
 void copy_buffer(Cpu *c) {  // (commands, from, to, bytes, flags)
     static const HostFn original = theirs("nvnCommandBufferCopyBufferToBuffer");
     static thread_local uint64_t before[4][3];
     static thread_local unsigned count;
     const uint64_t from = c->x[1], to = c->x[2], n = c->x[3];
-    if (n && (from < 0x1000 || to < 0x1000)) {
-        if (!g_no_address++) {
+    if (n && (from < kLowest || to < kLowest)) {
+        if (const unsigned k = g_no_address++; k && k < 12) LOG("[nvn] another one: %#llx bytes from %s to %s, for %s\n", (unsigned long long)n, place_of(from).c_str(), place_of(to).c_str(), describe(c->x[30]).c_str());
+        else if (!k) {
             for (unsigned i = count > 4 ? count - 4 : 0; i < count; i++)
                 LOG("[nvn] before it: a copy of %#llx bytes from %s to %s\n", (unsigned long long)before[i % 4][2], place_of(before[i % 4][0]).c_str(), place_of(before[i % 4][1]).c_str());
             LOG("[nvn] a copy without an address, left out: %#llx bytes from %s to %s\n", (unsigned long long)n, place_of(from).c_str(), place_of(to).c_str());
-            look_back(from < 0x1000 ? 1 : 2, "of a copy between buffers has no address");
+            for (int i = 19; i < 29; i++) LOG("[nvn]   x%d %s\n", i, place_of(c->x[i]).c_str());
+            print_host_calls("[nvn]");
+            look_back(from < kLowest ? 1 : 2, "of a copy between buffers has no address");
         }
         return;
     }
@@ -268,6 +281,7 @@ uint64_t nvn_function(std::string_view name) {
     if (name == "nvnMemoryPoolInitialize") fn = pool_begins;
     if (name == "nvnMemoryPoolFinalize") fn = pool_ends;
     if (name == "nvnMemoryPoolMap") fn = pool_map;
+    if (name == "nvnBufferMap") fn = buffer_map;
     if (name == "nvnMemoryPoolMapVirtual") fn = pool_map_virtual;
     if (name == "nvnBootstrapLoader") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[0])); };
     if (name == "nvnDeviceGetProcAddress") fn = [](Cpu *c) { c->x[0] = nvn_function(reinterpret_cast<const char *>(c->x[1])); };
@@ -410,6 +424,7 @@ void graphics_report() {
     if (frames > 1) LOG(", %.1f frames a second", double(frames - 1) * 1e9 / double(g_last_frame - g_first_frame));
     LOG("\n");
     if (g_no_address) LOG("[nvn] ATTENTION: %u copies without an address were left out\n", g_no_address.load());
+    if (g_odd_maps) LOG("[nvn] %u times memory was asked for that the processor has no access to by its flags\n", g_odd_maps.load());
     if (g_virtual_pools) LOG("[nvn] %u virtual memory pools, %u pieces given memory, %u without memory again\n", g_virtual_pools, g_mapped, g_unmapped);
     static const char *const names[CMD_COUNT] = {
         "end", "jump", "call", "program", "blend", "channel mask", "colour", "depth stencil", "multisample", "polygon", "vertex attributes", "vertex streams", "vertex buffers",

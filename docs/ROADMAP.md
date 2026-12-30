@@ -13,7 +13,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | Under way, see below |
 | 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | **Done** on the owner's PC: 5,264 frames at 29.5 a second in a start of 180 seconds (the twentieth), ended by the time limit. The twenty-first drew its loading screen |
 | 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | Reached in the twenty-sixth start: 600 seconds without a crash at 30 frames a second, the last 500 or so of them in the main menu and its settings, moved through with timed buttons. Still to do for the full check: 10 minutes in the menu itself |
-| 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | |
+| 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | Under way: the twenty-seventh start got into the loading and crashed there, see "Next step" |
 | 8 | Gameplay | A full match against the AI finishes with the right score and clock; screenshots compared with the Switch at fixed points | |
 | 9 | Audio and presentation | Crowd, commentary, music and replays present through a full match | The sound service exists and keeps time; what it receives is not audible yet |
 | 10 | Steam Deck | Profiled on a Deck: average, 1% low and frame times recorded for each preset; 40 FPS preset holds within 25 ms for 99% of frames | |
@@ -51,7 +51,7 @@ check. If it is ever reached, the program stops and names it.
 | 1. NVN's functions by name, its objects and command lists (LASRecomp's), the display, and a stand-in for the graphics card that runs the lists without drawing | `tests/runtime/run_runtime.py`: the test program goes through device, memory, shaders, a command list, events and a window | **Done** on the test program; the game gets as far as its first texture |
 | 2. The game's shaders counted, translated and validated | `start-report.txt` of the next start: 95% | **Done**: twenty-first start, 66 of 67 translated (vertex 10 of 10, fragment 16 of 17, compute 40 of 40) and all 66 pass `spirv-val`. The last one uses `VMNMX`, added since. Later screens will bring more shaders. `tests/graphics/run_shaders.py` runs the added instructions on Vulkan and compares results. Vertex, fragment and compute only: other stages count as not translated |
 | 3. Drawing with Vulkan (`runtime/graphics/vulkan.cpp`) | One of the game's shader pairs draws a frame under RADV with a clean validation log | Under way. Twenty-first start, on an RX 7800 XT (RADV): the game's loading screen is drawn, with its background, logo and moving symbol, at 29.3 frames a second for three minutes. Still to do: the same with the validation layer (`--draw=checked`). `tests/runtime/guest_drawing.c` clears, draws, computes and copies through NVN with shaders made from machine words, and compares pixels, without a complaint from the layer. The start showed two gaps, both closed since: copies of depth out of a texture with a stencil, and compute shaders that follow an address found in memory. Not handled, but counted in the report: several samples, geometry and tessellation shaders, targets with several layers, textures that share memory |
-| 4. A window | The game's frames appear in a window at the display's pace | Works on the test program, with keyboard; not yet tried with the game |
+| 4. A window | The game's frames appear in a window at the display's pace | Works on the test program, and with the game in the twenty-seventh start |
 
 Assumed, because nothing public describes it: the driver version given to the game (53.400), and the order of the arguments of
 `nvnCommandBufferSignalEvent`. The report shows both. Taken from LASRecomp's older SDK, and
@@ -65,13 +65,15 @@ services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answ
 
 Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
 
-- Confirmed (twenty-sixth start, 600 seconds, RX 7800 XT): the main menu, its settings and the controller settings. 30 frames a second throughout. The
-  logos and buttons are cut out rightly now. All sound packets were decoded, but the game's packets hold nothing to compare the result with.
-- Confirmed: one vertex shader was not translated (`TLD`, one texel by whole numbers) and 16,204 draws were left out. It is translated now, with a
-  test. Unknown: what those draws show.
-- Done, on the test program: a window with keyboard and controllers (`runtime/core/window.cpp`, `--window`), so that the way into a match does
-  not have to be found with timed buttons. `tests/runtime/window_check.py` opens it on a virtual display, compares what it shows and presses keys. Not
-  tried yet: a real screen, and a real controller.
+- Confirmed (twenty-sixth start, 600 seconds, RX 7800 XT): the main menu, its settings and the controller settings, 30 frames a second throughout. The
+  logos and buttons are cut out rightly. All sound packets were decoded, but the game's packets hold nothing to compare the result with.
+- Confirmed (twenty-seventh start): the window opens on the owner's PC and follows what is pressed by hand. From the menu, "Kick Off" and five times
+  A led into the loading of a match: licensed teams, commentary and stadium data were read. All 103 shaders were translated. After about 50 seconds the game
+  crashed on a copy from `0x82c800`, which is an offset without its base.
+- Probable: the cause was the runtime's `nvnBufferMap`, which gave an address for a buffer that only the graphics processor reaches, while
+  `nvnMemoryPoolMap` gave none for the same memory. The game works out a copy's source from the difference, and the base cancelled out. deko3d, an
+  open library for the same hardware, gives no address in this case, and so does the runtime now. The copies "without an address" since the seventeenth start
+  would have the same cause; none should be left in the next report. If one is, the report shows what led to it, and the game goes on.
 - Unknown: whether everything that a match needs is there: geometry and tessellation shaders, targets with several layers and samples are not.
 - Unknown: why the pages of the user agreement are slower.
 

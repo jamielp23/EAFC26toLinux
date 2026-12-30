@@ -243,6 +243,7 @@ static void drawing(void) {
     static Object buffer;
     CHECK(NVN(BufferInitialize, &buffer, &builder) == 1);
     const u64 there = NVN(BufferGetAddress, &buffer);
+    CHECK(there && !NVN(BufferMap, &buffer) && !NVN(MemoryPoolMap, &far));  // (only the graphics processor reaches it)
     for (int i = 0; i < 64; i++) given[i] = 1000 + i;
     ((u32 *)(room + DATA))[1] = 0, *(u32 *)(room + DATA + 0x80) = 5;
     *(u64 *)(room + DATA + 0x90) = (u64)room + DATA + 0x600, *(volatile u32 *)(room + DATA + 0x600) = 0;
