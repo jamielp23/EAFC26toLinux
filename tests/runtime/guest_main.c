@@ -709,7 +709,7 @@ static void graphics(void) {
     int major = 0, minor = 0;
     NVN(DeviceGetInteger, &device, 0, &major), NVN(DeviceGetInteger, &device, 1, &minor);
     CHECK(major == 53 && minor > 207);
-    NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder);
+    NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetFlags, &builder, 0x22);
     NVN(MemoryPoolBuilderSetStorage, &builder, pool_memory, (u64)sizeof pool_memory);
     CHECK(NVN(MemoryPoolInitialize, &pool, &builder) == 1 && NVN(MemoryPoolMap, &pool) == (u64)pool_memory);
     NVN(QueueBuilderSetDevice, &builder, &device), NVN(QueueBuilderSetDefaults, &builder);

@@ -91,8 +91,8 @@ static void drawing(void) {
     CHECK(NVN(DeviceInitialize, &device, &builder) == 1);
     NVN(DeviceSetWindowOriginMode, &device, 1), NVN(DeviceSetDepthMode, &device, 1);  // (as FC 26)
     room = (u8 *)(info(2) + 0x8000000);
-    CHECK(!svc_map_physical((u64)room, SIZE, 0, 0, 0, 0, 0));
-    NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetStorage, &builder, room, (u64)SIZE);
+    CHECK(!svc_map_physical((u64)room, SIZE + 0x10000, 0, 0, 0, 0, 0));
+    NVN(MemoryPoolBuilderSetDevice, &builder, &device), NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetFlags, &builder, 0x22), NVN(MemoryPoolBuilderSetStorage, &builder, room, (u64)SIZE);
     CHECK(NVN(MemoryPoolInitialize, &draw_pool, &builder) == 1);
     NVN(QueueBuilderSetDevice, &builder, &device), NVN(QueueBuilderSetDefaults, &builder);
     CHECK(NVN(QueueInitialize, &draw_queue, &builder) == 1 && NVN(SyncInitialize, &draw_sync, &device) == 1 && NVN(CommandBufferInitialize, &draw_commands, &device) == 1);
@@ -244,9 +244,16 @@ static void drawing(void) {
     CHECK(NVN(BufferInitialize, &buffer, &builder) == 1);
     const u64 there = NVN(BufferGetAddress, &buffer);
     CHECK(there && !NVN(BufferMap, &buffer) && !NVN(MemoryPoolMap, &far));  // (only the graphics processor reaches it)
+    // The same for a pool with memory of its own whose flags keep the processor out: the game takes the distance from here to the address
+    static Object apart, inside;
+    NVN(MemoryPoolBuilderSetDefaults, &builder), NVN(MemoryPoolBuilderSetFlags, &builder, 0x21), NVN(MemoryPoolBuilderSetStorage, &builder, room + SIZE, 0x10000ull);
+    CHECK(NVN(MemoryPoolInitialize, &apart, &builder) == 1);
+    NVN(BufferBuilderSetDevice, &builder, &device), NVN(BufferBuilderSetDefaults, &builder), NVN(BufferBuilderSetStorage, &builder, &apart, 0x100ull, 0x100ull);
+    CHECK(NVN(BufferInitialize, &inside, &builder) == 1 && NVN(BufferGetAddress, &inside) == (u64)room + SIZE + 0x100);
+    CHECK(!NVN(BufferMap, &inside) && !NVN(MemoryPoolMap, &apart) && NVN(MemoryPoolMap, &draw_pool) == (u64)room);
     for (int i = 0; i < 64; i++) given[i] = 1000 + i;
     ((u32 *)(room + DATA))[1] = 0, *(u32 *)(room + DATA + 0x80) = 5;
-    *(u64 *)(room + DATA + 0x90) = (u64)room + DATA + 0x600, *(volatile u32 *)(room + DATA + 0x600) = 0;
+    *(u64 *)(room + DATA + 0x90) = (u64)room + DATA + 0x600, *(volatile u32 *)(room + DATA + 0x600) = 0, *(volatile u32 *)(room + DATA + 0x604) = 100;
     for (int i = 0; i < 3; i++) ((u32 *)(room + DATA + 0x500))[i] = 1 + (i == 0) * 2;
     NVN(TexturePoolRegisterImage, &names, 300, &whole, 0ull);
     record(), CMD(SetTexturePool, &names), CMD(SetSamplerPool, &samplers), CMD(ClearTexture, &whole, 0ull, (const int[6]){0, 0, 0, 32, 8, 1}, (const float[4]){0, 0, 0, 0}, 15);
@@ -255,6 +262,7 @@ static void drawing(void) {
     CMD(BindImage, 5, 0, NVN(DeviceGetImageHandle, &device, 300)), CMD(BindProgram, &compute, 0x20u);
     CMD(DispatchComputeIndirect, room + DATA + 0x500), CMD(Barrier, 4), CMD(CopyBufferToBuffer, there + 0x100, out_at(0), 256ull, 0), take(&whole, 32, 8, 1), run();
     print("through an address in memory: ", *(volatile u32 *)(room + DATA + 0x600));
+    print("counted through an address in memory: ", *(volatile u32 *)(room + DATA + 0x604));
     for (int i = 0; i < 24; i++) {
         CHECK(out_at(0)[i] == 1005 + i && ((unsigned short *)out_at(0))[48 + i] == (0x4000 | i));
         CHECK(out_at(0)[36 + i] == 0xFFFFFF00 + ((1000 + i) & 255));
@@ -271,5 +279,5 @@ static void drawing(void) {
     record(), inputs(), target(&canvas, 0, 0), area(64, 32), clear(0, 0, 1, 1), CMD(BindProgram, &plain, 0x1Fu), CMD(DrawArrays, 4, red, 6), run();
     NVN(QueuePresentTexture, &draw_queue, &window, 0);
     if (in_window) { shown_window = &window; return; }
-    NVN(TextureFinalize, &small), NVN(MemoryPoolFinalize, &far);
+    NVN(TextureFinalize, &small), NVN(MemoryPoolFinalize, &far), NVN(MemoryPoolFinalize, &apart);
 }

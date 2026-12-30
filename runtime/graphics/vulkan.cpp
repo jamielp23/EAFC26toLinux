@@ -50,8 +50,34 @@ constexpr VkShaderStageFlags kStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_ST
 // ---- for the report
 std::map<std::string, uint64_t> g_notes;  // what was left out or done differently, and how often
 void note(const std::string &what) { g_notes[what]++; }
-uint64_t g_draws, g_dispatches, g_passes, g_submits, g_uploads, g_upload_bytes, g_wait_ns, g_run_ns, g_run_since;
+uint64_t g_draws, g_dispatches, g_passes, g_submits, g_uploads, g_upload_bytes, g_run_ns, g_run_since;
 std::string hex(uint64_t v) { char b[20]; std::snprintf(b, sizeof b, "%llx", (unsigned long long)v); return b; }
+
+// Where the time in lists goes. A step inside another counts for itself alone; what takes long is named at once, because the picture stands still.
+struct Step { const char *name; std::atomic<uint64_t> total{0}, times{0}; uint64_t most = 0; std::string which{}; };
+Step g_translating{"translating shaders"}, g_compiling{"compiling to SPIR-V"}, g_building{"building pipelines"}, g_reading{"reading textures"}, g_finding{"finding what shaders see"},
+    g_waiting{"waiting for the card"};
+Step *const g_steps[] = {&g_translating, &g_compiling, &g_building, &g_reading, &g_finding, &g_waiting};
+std::atomic<Step *> g_step;           // the one being done now, for others to look at
+std::atomic<uint64_t> g_step_since;
+struct Timed {
+    Step &s;
+    const std::string *which;
+    Timed *const outer;
+    const uint64_t begin = plat_now_ns();
+    uint64_t inner = 0;
+    static Timed *now;
+    Timed(Step &step, const std::string *what = nullptr) : s(step), which(what), outer(now) { now = this, g_step_since = begin, g_step = &s; }
+    ~Timed() {
+        const uint64_t all = plat_now_ns() - begin, own = all - std::min(all, inner);
+        s.total += own, s.times++;
+        if (own > s.most) s.most = own, s.which = which ? *which : "";
+        if (own > 1000000000) LOG("[vulkan] %.1f s for %s%s%s\n", double(own) / 1e9, s.name, which ? ": " : "", which ? which->c_str() : "");
+        if (outer) outer->inner += all;
+        now = outer, g_step_since = plat_now_ns(), g_step = outer ? &outer->s : nullptr;
+    }
+};
+Timed *Timed::now;  // (under g_lock)
 
 void lost(const char *what, int result) {
     if (g_on) LOG("[vulkan] %s failed (%d): nothing is drawn from here on\n", what, result);
@@ -167,7 +193,7 @@ void flush() {  // hands it in and waits
         VK(vkEndCommandBuffer(g_cb));
         VkSubmitInfo s{};
         s.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, s.commandBufferCount = 1, s.pCommandBuffers = &g_cb;
-        const uint64_t t = plat_now_ns();
+        const Timed timed(g_waiting, &g_last_shader);
         if (g_on && VK(vkQueueSubmit(g_queue, 1, &s, g_fence))) {
             const VkResult r = vkWaitForFences(g_device, 1, &g_fence, VK_TRUE, 20000000000);
             if (r != VK_SUCCESS) {
@@ -177,7 +203,6 @@ void flush() {  // hands it in and waits
                 vkResetFences(g_device, 1, &g_fence);
             }
         }
-        g_wait_ns += plat_now_ns() - t;
         g_submits++;
         if (g_on) vkResetCommandPool(g_device, g_pool, 0);
     }
@@ -206,6 +231,7 @@ void processor_reads() {
 
 // ---- the program's memory
 std::map<uint64_t, Buffer> g_guest;  // the pools that the card can use directly, by address
+uint64_t g_guest_changes;
 // Where `size` bytes at a graphics address are for the card; the size may come out smaller (the end of a piece). Null buffer: not in its reach.
 Span find(uint64_t at, uint64_t size) {
     uint64_t run;
@@ -354,6 +380,7 @@ std::map<std::pair<uint32_t, uint32_t>, unsigned> g_orders;
 // What the program has put into the texture's memory. NVN sees texture and memory as one; here the memory is read when the texture is first used.
 void fill(NvnTexture *t, Image &m) {
     processor_reads();
+    const Timed timed(g_reading);
     m.filled = true, m.filled_in = g_submits;
     const FormatInfo &f = *t->layout.fmt;
     const bool rows = t->flags & 0x10, wider = f.bpb == 3;
@@ -629,6 +656,7 @@ std::vector<uint32_t> spirv(const std::string &glsl, const char *stage) {
         return words.size() > 5 && words[0] == 0x07230203;
     };
     if (read()) { g_from_disk++; return words; }
+    const Timed timed(g_compiling, &out);
     if (FILE *f = std::fopen(in.c_str(), "wb")) std::fwrite(glsl.data(), 1, glsl.size(), f), std::fclose(f);
     const std::string command = "glslangValidator -V --target-env vulkan1.3 -S " + std::string(stage) + " '" + in + "' -o '" + out + ".part' > '" + base + ".log' 2>&1 && mv '" + out +
                                 ".part' '" + out + "' && rm '" + base + ".log' '" + in + "'";
@@ -647,6 +675,7 @@ Shader *shader(const Code &code, int stage, ShaderKey key) {
     constexpr const char *names[6] = {"vert", "frag", "geom", "tesc", "tese", "comp"};
     s.name = hex(code.hash) + "." + names[stage];
     {
+        const Timed timed(g_translating, &s.name);
         std::lock_guard l(shader_translator());
         maxwell_gmem_base = GUEST_LO, maxwell_gmem_size = 0x320000000, maxwell_const_data = nullptr, maxwell_const_size = 0;
         s.info = maxwell_translate(code.words.data(), code.words.size() - 64, stage, &key);
@@ -662,7 +691,7 @@ Shader *shader(const Code &code, int stage, ShaderKey key) {
 
 // ---- the state that the commands build up (it outlasts a list, as LASRecomp has it)
 struct Range { uint64_t at, size; };
-constexpr uint32_t kRanges = 1024;  // X_RANGES_MOST in maxwell_extra.inc
+constexpr uint32_t kRanges = 1024, kBound = 32;  // X_RANGES_MOST, X_BOUND_MOST in maxwell_extra.inc
 struct Targets {
     int n;
     NvnTexture *colour[8], *depth;
@@ -785,7 +814,49 @@ void uniform(Bound &b, uint32_t binding, const Span &s) {
     b.buffers[binding] = s.buffer && s.size ? VkDescriptorBufferInfo{s.buffer, s.offset, std::min<uint64_t>(s.size, 0x10000)} : VkDescriptorBufferInfo{g_zeros.buffer, 0, 0x10000};
 }
 
+// All memory that the card can use in place, for shaders that take addresses out of memory: in order and without overlaps, so that they find a
+// piece among hundreds in a few steps. Made anew only when the memory has changed; each submission has a copy of its own.
+struct Ranges { uint32_t a[kRanges][4], b[kRanges][4]; };
+std::pair<Span, uint32_t> all_memory() {
+    static Ranges r;
+    static uint32_t n;
+    static uint64_t made_of = ~0ull, copied_in;
+    static Span copy;
+    const uint64_t now = memory_changes() + g_guest_changes;  // (both only grow)
+    if (now == made_of && copied_in == g_submits && copy.buffer) return {copy, n};
+    if (now != made_of) {
+        struct One { uint64_t at, size, to; };
+        std::vector<One> all;
+        for (const AliasPiece &p : memory_pieces()) if (const Span m = find(p.at, p.size); m.buffer) all.push_back({p.at, m.size, m.address});
+        for (const auto &[at, m] : g_guest) all.push_back({at, m.size, m.address});
+        std::sort(all.begin(), all.end(), [](const One &x, const One &y) { return x.at != y.at ? x.at < y.at : x.size > y.size; });
+        n = 0;
+        One last{0, 0, 0};
+        const auto put = [&] {
+            if (!last.size) return;
+            if (n == kRanges) return note("more pieces of memory than a shader's table holds");
+            uint32_t *a = r.a[n], *b = r.b[n++];
+            a[0] = uint32_t(last.at), a[1] = uint32_t(last.at >> 32), a[2] = uint32_t(last.size), b[0] = uint32_t(last.to), b[1] = uint32_t(last.to >> 32);
+        };
+        for (One x : all) {
+            const uint64_t end = last.at + last.size;
+            if (last.size && x.at < end) {  // (two pools over the same memory: the first has it)
+                if (x.at + x.size <= end) continue;
+                x.size -= end - x.at, x.to += end - x.at, x.at = end;
+            }
+            if (last.size && x.at == end && x.to == last.to + last.size && last.size + x.size < 1ull << 32) { last.size += x.size; continue; }
+            put();
+            last = x, last.size = std::min<uint64_t>(x.size, ~0u);
+        }
+        put();
+        made_of = now;
+    }
+    copy = transient_copy(&r, sizeof r), copied_in = g_submits;
+    return {copy, n};
+}
+
 void prepare(Bound &b, const Shader &s, int stage, const uint32_t *groups) {
+    const Timed timed(g_finding);
     const ShaderInfo &info = *s.info;
     const NvnShaderStage &from = st.program->stages[stage];
     for (uint32_t k = 0; k < kBuffers; k++) uniform(b, k, {});
@@ -812,9 +883,7 @@ void prepare(Bound &b, const Shader &s, int stage, const uint32_t *groups) {
         b.textures[i] = {sampler(d ? *d : plain, t.shadow), v, kLayout};
     }
     // Memory by address: the storage buffers, and what a compute shader reaches through a table
-    struct Reach { uint32_t n[4], a[kRanges][4], b[kRanges][4]; };
-    static Reach reach;
-    std::memset(static_cast<void *>(&reach), 0, sizeof reach.n);
+    struct Reach { uint32_t n[4], a[kBound][4], b[kBound][4]; } reach{};
     uint32_t c0[0x800 / 4] = {};
     const auto entry = [&](uint32_t at, const Range &r, bool writes) {
         if (!r.at || !r.size) return;
@@ -826,31 +895,23 @@ void prepare(Bound &b, const Shader &s, int stage, const uint32_t *groups) {
         a[0] = uint32_t(r.at), a[1] = uint32_t(r.at >> 32), a[2] = uint32_t(m.size), to[0] = uint32_t(m.address), to[1] = uint32_t(m.address >> 32);
         reach.n[0]++;
     };
-    // Addresses can also come out of memory: after the buffers that are bound, everything that the card can use in place.
-    const auto rest = [&] {
-        const auto add = [&](uint64_t at, uint64_t size, VkDeviceAddress to) {
-            if (reach.n[0] == kRanges) return note("more pieces of memory than a shader's table holds");
-            uint32_t *a = reach.a[reach.n[0]], *b = reach.b[reach.n[0]++];
-            a[0] = uint32_t(at), a[1] = uint32_t(at >> 32), a[2] = uint32_t(std::min<uint64_t>(size, ~0u)), b[0] = uint32_t(to), b[1] = uint32_t(to >> 32);
-        };
-        for (const AliasPiece &p : memory_pieces())
-            if (const Span m = find(p.at, p.size); m.buffer) add(p.at, m.size, m.address);
-        for (const auto &[at, m] : g_guest) add(at, m.size, m.address);
-        if (s.writes) g_will_write = true;
-    };
     for (uint32_t i = 0; i < 16; i++) entry((stage == 5 ? 0x310 : stage == 1 ? 0x510 : 0x110) + 16 * i, st.storage[stage][i], s.writes);
     if (stage == 5) {
         for (uint32_t i = 0; i < 16; i++) entry(0x210 + 16 * i, st.uniform[5][i], false);
         std::memcpy(&c0[0x200 / 4], groups, 12);
         reach.n[2] = uint32_t(g_missed.address), reach.n[3] = uint32_t(g_missed.address >> 32);
     }
-    if (s.reaches) rest();
     static const auto scale = [] {  // (the translator's own: sizes of targets and textures that differ from the game's. Ours do not.)
         std::vector<float> v(66 * 4, 1.f);
         v[2] = v[3] = 0, v[65 * 4 + 1] = v[65 * 4 + 2] = 0;
         return v;
     }();
-    uniform(b, 17, transient_copy(&reach, sizeof reach));
+    if (s.reaches) {
+        const auto [table, n] = all_memory();
+        reach.n[1] = n;
+        uniform(b, 17, transient_copy(&reach, sizeof reach)), uniform(b, 19, table);
+        if (s.writes) g_will_write = true;
+    }
     uniform(b, 18, transient_copy(scale.data(), scale.size() * 4));
     for (uint32_t k = 0; k < 17; k++) {
         if (!(info.cbuf_mask >> k & 1)) continue;
@@ -1072,6 +1133,7 @@ VkPipeline pipeline(const Key &k) {
     VkGraphicsPipelineCreateInfo i{};
     i.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, i.pNext = &ri, i.stageCount = k.fragment ? 2 : 1, i.pStages = stages, i.pVertexInputState = &vi, i.pInputAssemblyState = &ia;
     i.pViewportState = &vp, i.pRasterizationState = &rs, i.pMultisampleState = &ms, i.pDepthStencilState = &ds, i.pColorBlendState = &cb, i.pDynamicState = &dy, i.layout = g_layout;
+    const Timed timed(g_building, &g_last_shader);
     if (vkCreateGraphicsPipelines(g_device, g_cache, 1, &i, nullptr, &it->second) != VK_SUCCESS) it->second = {}, note("a pipeline that the card refuses");
     return it->second;
 }
@@ -1235,6 +1297,7 @@ void dispatch(uint32_t x, uint32_t y, uint32_t z) {
         const VkSpecializationInfo si{3, e, 12, local};
         const VkComputePipelineCreateInfo i{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, nullptr, 0,
                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, s->module, "main", &si}, g_layout, {}, 0};
+        const Timed timed(g_building, &s->name);
         if (vkCreateComputePipelines(g_device, g_cache, 1, &i, nullptr, &it->second) != VK_SUCCESS) it->second = {}, note("a compute pipeline that the card refuses");
     }
     if (!it->second) return;
@@ -1575,9 +1638,9 @@ void vulkan_memory(uint64_t at, uint64_t size) {
     const auto it = g_guest.find(start);
     if (it != g_guest.end()) {
         if (it->second.size >= whole) return;
-        drop(it->second), g_guest.erase(it);
+        drop(it->second), g_guest.erase(it), g_guest_changes++;
     }
-    if (memory_after(start) >= whole && make(b, whole, reinterpret_cast<void *>(start))) g_guest[start] = b;
+    if (memory_after(start) >= whole && make(b, whole, reinterpret_cast<void *>(start))) g_guest[start] = b, g_guest_changes++;
     else note("a memory pool that the card cannot use in place");
 }
 void vulkan_memory_gone(uint64_t at) {
@@ -1585,7 +1648,7 @@ void vulkan_memory_gone(uint64_t at) {
     std::lock_guard l(g_lock);
     const auto it = g_guest.find(at & ~0xFFFull);
     if (it == g_guest.end()) return;
-    drop(it->second), g_guest.erase(it);
+    drop(it->second), g_guest.erase(it), g_guest_changes++;
 }
 
 void vulkan_program(NvnProgram *p) {
@@ -1827,6 +1890,20 @@ void vulkan_look(bool on) {
     g_looking = on;
 }
 
+std::string vulkan_busy() {
+    static uint64_t before[std::size(g_steps)];
+    std::string s;
+    char b[100];
+    for (size_t i = 0; i < std::size(g_steps); i++) {
+        const uint64_t now = g_steps[i]->total;
+        if (now - before[i] > 500000000) std::snprintf(b, sizeof b, "; %.1f s for %s", double(now - before[i]) / 1e9, g_steps[i]->name), s += b;
+        before[i] = now;
+    }
+    const uint64_t since = g_step_since;
+    if (const Step *p = g_step; p && plat_now_ns() > since + 1000000000) std::snprintf(b, sizeof b, "; %s for %.1f s now", p->name, double(plat_now_ns() - since) / 1e9), s += b;
+    return s;
+}
+
 void vulkan_report() {
     if (!g_device) return;
     std::unique_lock l(g_lock, std::defer_lock);
@@ -1834,8 +1911,11 @@ void vulkan_report() {
     if (!l) { LOG("[vulkan] busy: no figures\n"); return; }
     LOG("[vulkan] %llu draws, %llu computations, %llu passes, %llu submissions; %zu pipelines, %u shaders compiled, %u from disk, %u failed\n", (unsigned long long)g_draws, (unsigned long long)g_dispatches,
         (unsigned long long)g_passes, (unsigned long long)g_submits, g_pipelines.size(), g_compiled, g_from_disk, g_failed);
-    LOG("[vulkan] %llu images (%llu MB), %llu read from memory (%llu MB); %zu pools in place; %.1f s in lists, %.1f s of them waiting for the card\n", (unsigned long long)g_images,
-        (unsigned long long)g_image_bytes >> 20, (unsigned long long)g_uploads, (unsigned long long)g_upload_bytes >> 20, g_guest.size(), double(g_run_ns) / 1e9, double(g_wait_ns) / 1e9);
+    LOG("[vulkan] %llu images (%llu MB), %llu read from memory (%llu MB); %zu pools in place\n", (unsigned long long)g_images,
+        (unsigned long long)g_image_bytes >> 20, (unsigned long long)g_uploads, (unsigned long long)g_upload_bytes >> 20, g_guest.size());
+    LOG("[vulkan] %.1f s in lists. Of these:\n", double(g_run_ns) / 1e9);
+    for (const Step *p : g_steps)
+        LOG("[vulkan] %.1f s for %s, %llu times, at most %.2f s%s%s\n", double(p->total) / 1e9, p->name, (unsigned long long)p->times.load(), double(p->most) / 1e9, p->which.empty() ? "" : ": ", p->which.c_str());
     if (g_options.window) LOG("[window] %llu pictures shown, %llu not\n", (unsigned long long)g_shown, (unsigned long long)g_not_shown);
     std::string s;
     for (const auto &[f, n] : g_fourth_kinds) s += "; " + hex(f) + ": " + std::to_string(n[0]) + " only 0, " + std::to_string(n[1]) + " only 255, " + std::to_string(n[2]) + " others";

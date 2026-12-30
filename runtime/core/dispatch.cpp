@@ -132,6 +132,11 @@ void on_fault(int sig, siginfo_t *info, void *context) {
     rt_fatal_msg("%s at address %llx, host code %llx\n", sig == SIGSEGV || sig == SIGBUS ? "memory fault" : "crash",
                  (unsigned long long)(uintptr_t)info->si_addr, (unsigned long long)u->uc_mcontext.gregs[REG_RIP]);
     t_fault = u->uc_mcontext.gregs[REG_RIP];
+    // For a crash that no operation of the guest explains: what the machine was doing.
+    const auto g = [&](int r) { return (unsigned long long)u->uc_mcontext.gregs[r]; };
+    if (sig == SIGSEGV) LOG("[fatal]   %s\n", g(REG_ERR) & 16 ? "running code" : g(REG_ERR) & 2 ? "writing" : "reading");
+    LOG("[fatal]   host ax %llx bx %llx cx %llx dx %llx si %llx di %llx bp %llx sp %llx\n", g(REG_RAX), g(REG_RBX), g(REG_RCX), g(REG_RDX), g(REG_RSI), g(REG_RDI), g(REG_RBP), g(REG_RSP));
+    LOG("[fatal]   host 8 %llx 9 %llx 10 %llx 11 %llx 12 %llx 13 %llx 14 %llx 15 %llx\n", g(REG_R8), g(REG_R9), g(REG_R10), g(REG_R11), g(REG_R12), g(REG_R13), g(REG_R14), g(REG_R15));
     rt_fatal_trace();
 }
 

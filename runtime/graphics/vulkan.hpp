@@ -38,4 +38,5 @@ void vulkan_show(NvnTexture *t);  // in the window, if there is one
 void vulkan_look_at(float x, float y);  // a place of a picture of 1920 by 1080: the report says which draws change it, in the frames where that is on
 void vulkan_look(bool on);
 void vulkan_report();
+std::string vulkan_busy();  // which steps of drawing have taken long since the last call
 }  // namespace nx

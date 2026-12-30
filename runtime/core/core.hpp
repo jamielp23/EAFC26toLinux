@@ -29,6 +29,7 @@ bool memory_alias(uint64_t to, uint64_t from, uint64_t size);    // addresses in
 struct AliasPiece { uint64_t at, size, real; };
 constexpr uint64_t kLowest = 0x1000000000;  // no address below it stands for anything of the program's
 std::vector<AliasPiece> memory_pieces();                          // all such ranges that stand for memory
+uint64_t memory_changes();                                       // another number whenever those have changed
 uint64_t memory_real(uint64_t addr, uint64_t *run);              // the guest memory behind an address of the graphics processor, or 0
 void memory_copy(uint64_t to, uint64_t from, uint64_t size);     // between such addresses
 void memory_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm);
@@ -58,7 +59,7 @@ struct TlsImage { uint64_t init = 0, init_size = 0, size = 0, align = 1; };
 void tls_image(std::string_view module, TlsImage image);
 
 // ---- watch.cpp: what the program does over time, and what it is busy with at the end
-void watch_begin();
+void watch_begin(uint64_t tick);  // seconds between two [time] lines; 0: ten
 void watch_thread();                                                      // the calling thread is one of the program's
 void watch_message(const char *to, uint32_t command, uint32_t result);    // a service has answered
 void watch_look();                                                        // looks at all threads for a few seconds

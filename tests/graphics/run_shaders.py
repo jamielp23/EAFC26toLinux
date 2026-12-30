@@ -138,6 +138,19 @@ def program():
     s.op(0xDD38, (0, 8), (8, 0), (20, 4), (28, D2), (31, 15), (55, 1))
     s.out('TLD.B.LL', 8, *texel(3, 2, level=1))
 
+    # The steps of the place from pixel to pixel given: x's and y's to the right, then x's and y's downwards... in turn for each of x and y
+    s.let(1, bits(1.5 / 4)), s.let(2, bits(2.5 / 4)), s.pair(0, TEXTURE(0), SAMPLER(0))
+    for step, level, x, y in ((1 / 8, 0, 3, 5), (2 / 8, 1, 1, 2)):  # one texel of the greater level to a pixel, or two
+        s.let(4, bits(step)), s.let(5, 0), s.let(6, 0), s.let(7, bits(step))
+        s.op(0xDE78, (0, 8), (8, 0), (20, 4), (28, D2), (31, 15))
+        s.out(f'TXD.B, level {level}', 8, *texel(x, y, level=level))
+    s.let(4, 0), s.let(5, bits(2 / 8)), s.let(6, 0), s.let(7, 0)  # (downwards alone)
+    s.op(0xDE78, (0, 4), (8, 0), (20, 4), (28, D2), (31, 15))  # (into the registers that it reads)
+    s.out('TXD.B downwards', 4, *texel(1, 2, level=1))
+    s.let(4, bits(2 / 8)), s.let(5, 0), s.let(6, 0), s.let(7, 0)
+    s.op(0xDE38, (0, 8), (8, 1), (20, 4), (28, D2), (31, 0b110), (36, s.numbers.index(TEXTURE(0))))
+    s.out('TXD', 8, *texel(1, 2, level=1)[1:3])
+
     # Images
     load = lambda d, at, h, dim, *f: s.op(0xEB00, (0, d), (8, at), (33, dim), (39, h), *f)  # noqa: E731
     store = lambda d, at, h, dim, *f: s.op(0xEB20, (0, d), (8, at), (33, dim), (39, h), *f)  # noqa: E731
@@ -214,6 +227,58 @@ def program():
     return s
 
 
+def branches():
+    """Loops and conditions as the game's shaders have them: a loop left by a break and one left by its own condition, with sums that depend on both sides
+    of a condition. The translator has to give nested code: as one big switch in a loop, real drivers take seconds over a long shader."""
+    s = Shader()
+    here = lambda: len(s.words)  # noqa: E731
+    place = lambda i: (i + i // 3 + 1) * 8  # (a word of timing before every three)  # noqa: E731
+
+    def jump(top, predicate=7, inverted=0, to=None):  # returns what sets the target, if that comes later
+        i = here()
+        s.words.append(0)
+
+        def aim(target):
+            s.words[i] = top << 48 | (predicate | inverted << 3) << 16 | ((place(target) - place(i) - 8) & 0xFFFFFF) << 20 | (0xF if top in (0xE240,) else 0)
+        return aim(to) if to is not None else (lambda: aim(here()))
+    ends = lambda top, predicate, inverted=0: s.words.append(top << 48 | (predicate | inverted << 3) << 16 | 0xF)  # SYNC, BRK  # noqa: E731
+    compare = lambda p, a, b, how: s.op(0x5B60, (3, p), (0, 7), (8, a), (20, b), (39, 7), (49, how))  # ISETP: 1 less, 2 equal  # noqa: E731
+    add = lambda d, a, b: s.op(0x5C10, (0, d), (8, a), (20, b))  # noqa: E731
+    s.let(41, 0), s.number(42, TEXTURE(10, True))
+    # for (i = 0;; i++) { if (i == 10) break; if (i & 1) odd += i; else even += i * 2; }
+    s.let(0, 0), s.let(1, 0), s.let(2, 0), s.let(3, 1), s.let(4, 10)
+    after = jump(0xE2A0)  # PBK
+    top = here()
+    compare(0, 0, 4, 2)
+    ends(0xE340, 0)  # BRK
+    s.op(0x5C40, (0, 5), (8, 0), (20, 3))  # LOP.AND
+    compare(1, 5, 3, 2)
+    joined = jump(0xE290)  # SSY
+    odd = jump(0xE240, 1)
+    add(2, 2, 0), add(2, 2, 0)
+    ends(0xF0F8, 7)
+    odd()
+    add(1, 1, 0)
+    ends(0xF0F8, 7)
+    joined()
+    add(0, 0, 3)
+    jump(0xE240, to=top)
+    after()
+    s.out('a loop with a break', 0, 10, 25, 40)
+    # do { n += 3; if (n < 12) few++; } while (n < 20)
+    s.let(6, 0), s.let(7, 0), s.let(8, 3), s.let(9, 12), s.let(10, 20)
+    top = here()
+    add(6, 6, 8)
+    compare(0, 6, 9, 1)
+    past = jump(0xE240, 0, 1)
+    add(7, 7, 3)
+    past()
+    compare(1, 6, 10, 1)
+    jump(0xE240, 1, to=top)
+    s.out('a loop with its condition at the end', 6, 21, 3)
+    return s
+
+
 def votes():
     """VOTE among four invocations, of which only the first says yes. Each writes the same results."""
     s = Shader()
@@ -243,12 +308,16 @@ def main():
     subprocess.run(['clang++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-missing-field-initializers', '-I', headers, os.path.join(HERE, 'shader_host.cpp'),
                     at('translate.o'), '-lvulkan', '-o', at('shader_host')], check=True)
     bad = []
-    for name, s, group in (('one', program(), 1), ('votes', votes(), 4)):
+    for name, s, group in (('one', program(), 1), ('branches', branches(), 1), ('votes', votes(), 4)):
         with open(at(name + '.words'), 'wb') as f:
             f.write(s.code())
         with open(at(name + '.constants'), 'wb') as f:
             f.write(struct.pack('<64I', *s.numbers, *[0] * (64 - len(s.numbers))) + bytes(256))
         subprocess.run([at('shader_host'), 'translate', at(name + '.words'), at(name + '.comp')], check=True)
+        with open(at(name + '.comp')) as f:
+            if 'switch (pc)' in f.read():
+                bad.append('a state machine')
+                print(f'FAILED: {name}: branches as one big switch')
         subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.3', at(name + '.comp'), '-o', at(name + '.spv')], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', at(name + '.spv')], check=True)
         r = subprocess.run([at('shader_host'), 'run', at(name + '.spv'), at(name + '.constants'), str(group)], capture_output=True, text=True)

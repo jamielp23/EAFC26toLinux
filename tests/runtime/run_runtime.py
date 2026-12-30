@@ -188,6 +188,12 @@ def main():
                                  ('the place of a crash in a library', '--test=10', ['in a library of the system', r'in the runtime, .*miss.* at dispatch\.cpp:\d+', 'called from the game, f_[0-9a-f]+'])):
         r = run(what, [option], 3, r'memory fault at address')
         lines = find_fault.summary(r.stderr.splitlines(), program, os.path.join(build, 'code')) if r else []
+        # What stands in for it when no line of the C file belongs to the place: the machine instruction
+        at = re.search(r'\[fatal\]   place (0x[0-9a-f]+)', r.stderr if r else '')
+        begins = max((x[1] for x in find_fault.symbols(program) if at and x[1] <= int(at.group(1), 16) < x[1] + x[2]), default=0)
+        if (begins and not re.match(r'crashed, machine: [0-9a-f]+: \w+', find_fault.machine(program, begins, int(at.group(1), 16))[-1])) or not re.search(r'\[fatal\]   (read|writ)ing\n\[fatal\]   host ax ', r.stderr if r else ''):
+            bad += 1
+            print('FAILED: the machine instruction of a crash')
         print('\n'.join('    ' + x for x in lines))
         if len(lines) < len(wanted) or not all(re.fullmatch(re.escape('[place] ') + w, x) for w, x in zip(wanted, lines)):
             bad += 1
@@ -207,7 +213,8 @@ def main():
         os.makedirs(drawn)
         r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn, '--look=165,186+1700,900'], 0,
                 r'\[pixel\] 165,186 in 64x32 format 0x25: \w{8} -> ff0000ff, shader \w+\.frag, blend off .*, channels f\n', r'\[pixel\] 165,186 in 64x32 .* blend on 6 2 1 2 1 1, channels f\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 1 computations', 'ExitProcess', r'fourth byte of textures by format; 25: ',
-                r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000', r'through an address in memory: ' + ('1611526157' if way == 'checked' else '0') + '\n')
+                r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000', r'through an address in memory: ' + ('1611526157' if way == 'checked' else '0') + '\n',
+                r'counted through an address in memory: ' + ('172' if way == 'checked' else '100') + '\n', r'\[vulkan\] \d+\.\d s for building pipelines, [1-9]\d* times')
         name = os.path.join(drawn, 'frame-000001.ppm')
         if not r or not os.path.exists(name):
             bad += 1
@@ -223,6 +230,7 @@ def main():
     print(f'FAILED: the window: {wrong}' if wrong else 'ok: a window with a keyboard')
     run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
+    run('a picture that stands still', ['--test=7', '--seconds=6', '--tick=1'], 4, r'\[time\]   \d s: 0 frames', r'\[still\] \d+ looks at \d+ threads', r'\[still\] thread \d+: \d{2,} main\+0x\w+ \(nnMain')
     run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[busy\] thread \d+: \d{2,} main\+0x\w+ \(nnMain', r'\[messages\] fsp-srv command \d+: \d+, the last at 0 s -> ', r'\[end\] still running after 2 seconds')
     run('a service the runtime lacks', ['--test=4'], 3, r'\[end\] the game uses fsp-srv command 9999', r'message to fsp-srv: command 9999 -> no answer\n',
         r'message to fsp-srv: command 62 -> ok\n', r'message to fsp-srv: command 34 -> 2002-1002\n',

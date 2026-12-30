@@ -31,17 +31,22 @@ static void x_declare(Ctx *c, Str *s) {
     }
     if (c->x_shared) sp(s, "shared uint smem[%u];\n", X_SHARED_WORDS);
     if (c->x_memory) {
-        // Memory by address: the buffers bound for the draw, then all memory that the card can use in place. xn = how many, 0, where a miss is noted (0: nowhere);
-        // xa[i] = the program's address, size; xb[i] = the graphics card's address.
+        // Memory by address: the buffers bound for the draw (y...), then all memory that the card can use in place (x...), which is in order and
+        // has no overlaps. yn = how many, how many, where a miss is noted (0: nowhere); xa[i] = the program's address, size; xb[i] = the graphics card's address.
         const char *const w = c->x_memory_store ? "" : "readonly ";
+        const int set = c->stage == STAGE_FRAGMENT ? 1 : 0;
         sp(s, "layout(buffer_reference, std430, buffer_reference_align = 4) %sbuffer XWord { uint w; };\n"
               "layout(buffer_reference, std430, buffer_reference_align = 4) buffer XNote { uint n, lo, hi, size; };\n"
-              "layout(std140, set = %d, binding = %d) uniform XRanges { uvec4 xn; uvec4 xa[%d]; uvec4 xb[%d]; };\n"
+              "layout(std140, set = %d, binding = %d) uniform XBound { uvec4 yn; uvec4 ya[%d]; uvec4 yb[%d]; };\n"
+              "layout(std140, set = %d, binding = %d) uniform XRanges { uvec4 xa[%d]; uvec4 xb[%d]; };\n"
               "uint64_t x_at(uint64_t a, uint n) {\n"
-              "  for (uint i = 0u; i < xn.x; i++) { uint64_t o = a - packUint2x32(xa[i].xy); if (o + uint64_t(n) <= uint64_t(xa[i].z)) return packUint2x32(xb[i].xy) + o; }\n",
-           w, c->stage == STAGE_FRAGMENT ? 1 : 0, X_RANGES, X_RANGES_MOST, X_RANGES_MOST);
+              "  for (uint i = 0u; i < yn.x; i++) { uint64_t o = a - packUint2x32(ya[i].xy); if (o + uint64_t(n) <= uint64_t(ya[i].z)) return packUint2x32(yb[i].xy) + o; }\n"
+              "  uint lo = 0u, hi = yn.y;\n"
+              "  while (lo < hi) { uint i = (lo + hi) >> 1; if (packUint2x32(xa[i].xy) <= a) lo = i + 1u; else hi = i; }\n"
+              "  if (lo > 0u) { uint64_t o = a - packUint2x32(xa[lo - 1u].xy); if (o + uint64_t(n) <= uint64_t(xa[lo - 1u].z)) return packUint2x32(xb[lo - 1u].xy) + o; }\n",
+           w, set, X_BOUND, X_BOUND_MOST, X_BOUND_MOST, set, X_RANGES, X_RANGES_MOST, X_RANGES_MOST);
         if (c->stage == STAGE_COMPUTE)
-            sp(s, "  XNote m = XNote(packUint2x32(xn.zw)); if (xn.z != 0u && m.n == 0u) { m.lo = uint(a); m.hi = uint(a >> 32); m.size = n; m.n = 1u; }\n");
+            sp(s, "  XNote m = XNote(packUint2x32(yn.zw)); if (yn.z != 0u && m.n == 0u) { m.lo = uint(a); m.hi = uint(a >> 32); m.size = n; m.n = 1u; }\n");
         sp(s, "  return uint64_t(0);\n}\n");
     }
 }
@@ -181,16 +186,47 @@ static void x_fetch(Ctx *c, uint64_t w) {
     sp(&c->body, "    }\n");
 }
 
+// TXD: a texture with the steps of the place from one pixel to the next given, x and y in turn. Its number is in a register or in c2, as for TLD.
+static void x_steps(Ctx *c, uint64_t w) {
+    const bool named = bits(w, 54, 1), array = bits(w, 28, 1);
+    const int d = (int)bits(w, 0, 8), target = (int)bits(w, 29, 2), n = target == 0 ? 1 : target == 1 ? 2 : 3, by = (int)bits(w, 20, 8);
+    int a = (int)bits(w, 8, 8);
+    if ((target >= 2 && array) || bits(w, 35, 1)) { fail(c, "TXD of a kind not handled (dimension %d, array %d, offsets %d)", target, array, (int)bits(w, 35, 1)); return; }
+    static const uint8_t types[4][2] = {{TEXTYPE_1D, TEXTYPE_1D_ARRAY}, {TEXTYPE_2D, TEXTYPE_2D_ARRAY}, {TEXTYPE_3D}, {TEXTYPE_CUBE}};
+    const int type = types[target][array];
+    char number[256], v[3][3][24], part[3][100], last[60] = "";
+    if (named) { snprintf(number, sizeof number, "%s", R(a)); a = a == RZ ? RZ : a + 1; }
+    else cbuf_ref(c, 2, bits(w, 36, 13) * 4, NULL, number);
+    for (int i = 0; i < n; i++) {
+        snprintf(v[0][i], sizeof v[0][i], "%s", F(R(a == RZ ? RZ : a + i)));
+        for (int k = 0; k < 2; k++) snprintf(v[1 + k][i], sizeof v[1 + k][i], "%s", F(R(by == RZ ? RZ : by + 2 * i + k)));
+    }
+    for (int k = 0; k < 3; k++) {
+        if (n == 1) snprintf(part[k], sizeof part[k], "%s", v[k][0]);
+        else snprintf(part[k], sizeof part[k], n == 2 ? "vec2(%s, %s)" : "vec3(%s, %s, %s)", v[k][0], v[k][1], v[k][2]);
+    }
+    if (array) snprintf(last, sizeof last, ", float(%s & 0xFFFFu))", R(a == RZ ? RZ : a + n));
+    c->x_sampler = true, c->x_float |= 1u << type;
+    sp(&c->body, "    { uint h = %s; uvec4 q = floatBitsToUint(textureGrad(sampler%s(xt%d[nonuniformEXT(h & 0x3FFFFu)], xs[nonuniformEXT(h >> 20)]), %s%s%s, %s, %s));\n",
+       number, x_kinds[type], type, !array ? "" : n == 1 ? "vec2(" : "vec3(", part[0], last, part[1], part[2]);
+    x_results(c, d, (uint32_t)bits(w, 31, 4));
+    sp(&c->body, "    }\n");
+}
+
+// The program's address that a register names, or with `wide` two.
+static void x_address(Ctx *c, int a, bool wide, long long offset, char *at) {
+    if (a == RZ) sprintf(at, "uint64_t(%uu)", (uint32_t)offset);
+    else if (wide) sprintf(at, "packUint2x32(uvec2(%s, %s)) + uint64_t(int64_t(%lld))", R(a), R(a + 1), offset);
+    else sprintf(at, "uint64_t(%s) + uint64_t(int64_t(%lld))", R(a), offset);
+}
+
 // LDG, STG: memory by address
 static void x_memory(Ctx *c, uint64_t w) {
     const int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), size = (int)bits(w, 48, 3);
     const bool store = bits(w, 51, 1);
     const int words = size == 5 ? 2 : size >= 6 ? 4 : 1, width = size < 2 ? 8 : 16;
     char at[200];
-    const long long offset = (long long)sbits(w, 20, 24);
-    if (a == RZ) sprintf(at, "uint64_t(%uu)", (uint32_t)offset);
-    else if (bits(w, 45, 1)) sprintf(at, "packUint2x32(uvec2(%s, %s)) + uint64_t(int64_t(%lld))", R(a), R(a + 1), offset);
-    else sprintf(at, "uint64_t(%s) + uint64_t(int64_t(%lld))", R(a), offset);
+    x_address(c, a, bits(w, 45, 1), (long long)sbits(w, 20, 24), at);
     c->x_memory = true;
     if (store) c->x_memory_store = true;
     sp(&c->body, "    { uint64_t m = x_at(%s, %du); uvec4 q = uvec4(0u);\n", at, size < 2 ? 1 : size < 4 ? 2 : words * 4);
@@ -215,6 +251,8 @@ static void x_place(Ctx *c, int dim, int a, char *out) {
     else sprintf(out, dim == 4 ? "ivec3(%s, %s, %s & 0xFFFFu)" : "ivec3(%s, %s, %s)", x, y, z);
 }
 
+static const char *const x_atomics[9] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor", "Exchange"};
+
 static bool x_instruction(Ctx *c, uint64_t w) {
     const int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
     const uint32_t op = (uint32_t)(w >> 48);
@@ -223,6 +261,17 @@ static bool x_instruction(Ctx *c, uint64_t w) {
         x_texture(c, w, (op & 0xFFF8) == 0xDEF8);
     } else if ((op & 0xFE78) == 0xDC38) {
         x_fetch(c, w);
+    } else if ((op & 0xFFB8) == 0xDE38) {
+        x_steps(c, w);
+    } else if ((op & 0xFF00) == 0xED00) {  // ATOM: a word of memory by address
+        const int kind = (int)bits(w, 49, 3), what = (int)bits(w, 52, 4);
+        if (kind > 1 || what > 8 || !x_atomics[what] || (kind == 1 && (what == 1 || what == 2))) { fail(c, "atomic %d of type %d", what, kind); return true; }
+        char by[200];
+        x_address(c, a, bits(w, 48, 1), (long long)sbits(w, 28, 20), by);
+        c->x_memory = c->x_memory_store = true;
+        sp(&c->body, "    { uint64_t m = x_at(%s, 4u); uint q = 0u;\n      if (m != uint64_t(0)) q = atomic%s(XWord(m).w, %s);\n", by, x_atomics[what], R((int)bits(w, 20, 8)));
+        if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = q;\n", d); }
+        sp(&c->body, "    }\n");
     } else if ((op & 0xFFC8) == 0xEB00) {  // SULD, SUST with a number from a register
         const int dim = (int)bits(w, 33, 3);
         const bool raw = bits(w, 52, 1), store = bits(w, 53, 1);
@@ -257,15 +306,14 @@ static bool x_instruction(Ctx *c, uint64_t w) {
         }
         sp(&c->body, "    }\n");
     } else if ((op & 0xFFF8) == 0xEA70) {  // SUATOM
-        static const char *const names[9] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor", "Exchange"};
         const int dim = (int)bits(w, 33, 3), kind = (int)bits(w, 36, 3), what = (int)bits(w, 29, 4);
-        if (dim > 5 || kind > 1 || what > 8 || !names[what] || (kind == 1 && (what == 1 || what == 2)) || bits(w, 28, 1)) {
+        if (dim > 5 || kind > 1 || what > 8 || !x_atomics[what] || (kind == 1 && (what == 1 || what == 2)) || bits(w, 28, 1)) {
             fail(c, "image atomic %d of type %d, dimension %d", what, kind, dim);
             return true;
         }
         c->x_atomic |= 1u << dim;
         x_place(c, dim, a, at);
-        sp(&c->body, "    { uint h = %s; uint q = imageAtomic%s(xa%d[nonuniformEXT(h & 0x3FFFFu)], %s, %s);\n", R((int)bits(w, 39, 8)), names[what], dim, at, R((int)bits(w, 20, 8)));
+        sp(&c->body, "    { uint h = %s; uint q = imageAtomic%s(xa%d[nonuniformEXT(h & 0x3FFFFu)], %s, %s);\n", R((int)bits(w, 39, 8)), x_atomics[what], dim, at, R((int)bits(w, 20, 8)));
         if (d != RZ) sp(&c->body, "      %s = q;\n", R(d));
         sp(&c->body, "    }\n");
     } else if ((op & 0xFFE8) == 0xEF48) {  // LDS, STS: memory that a group of a compute shader shares
@@ -286,14 +334,13 @@ static bool x_instruction(Ctx *c, uint64_t w) {
         }
         sp(&c->body, "    }\n");
     } else if ((op & 0xFF00) == 0xEC00) {  // ATOMS: the same memory, one word at once
-        static const char *const names[9] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor", "Exchange"};
         const int kind = (int)bits(w, 28, 2), what = (int)bits(w, 52, 4);
-        if (c->stage != STAGE_COMPUTE || kind > 1 || what > 8 || !names[what] || (kind == 1 && (what == 1 || what == 2))) {
+        if (c->stage != STAGE_COMPUTE || kind > 1 || what > 8 || !x_atomics[what] || (kind == 1 && (what == 1 || what == 2))) {
             fail(c, "shared atomic %d of type %d", what, kind);
             return true;
         }
         c->x_shared = true;
-        sp(&c->body, "    { uint q = atomic%s(smem[((%s + 0x%xu) >> 2) & %uu], %s);\n", names[what], R(a), (uint32_t)bits(w, 30, 22) * 4, X_SHARED_WORDS - 1, R((int)bits(w, 20, 8)));
+        sp(&c->body, "    { uint q = atomic%s(smem[((%s + 0x%xu) >> 2) & %uu], %s);\n", x_atomics[what], R(a), (uint32_t)bits(w, 30, 22) * 4, X_SHARED_WORDS - 1, R((int)bits(w, 20, 8)));
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = q;\n", d); }
         sp(&c->body, "    }\n");
     } else if ((op & 0xFFF8) == 0x5BD8 || (op & 0xFC00) == 0x1800) {  // LEA.HI: the upper word of a 64-bit number moved to the left, and another added

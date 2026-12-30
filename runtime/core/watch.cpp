@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "../graphics/graphics.hpp"
+#include "../graphics/vulkan.hpp"
 #include "../services/files.hpp"
 #include "core.hpp"
 
@@ -34,11 +35,15 @@ struct Gone {  // a thread that ends is not looked at any more
     }
 };
 
+void look(const char *tag, size_t lines);
+uint64_t g_tick = 10;  // seconds
+
 void timeline() {
+    int still = 0;
     FileReads read_before{};
     uint64_t frames_before = 0;
     for (;;) {
-        sleep(10);
+        sleep(unsigned(g_tick));
         const FileReads r = romfs_reads();
         const uint64_t frames = frames_shown();
         std::string s;
@@ -52,8 +57,10 @@ void timeline() {
             std::sort(most.rbegin(), most.rend());
             for (size_t i = 0; i < most.size() && i < 8; i++) s += (i ? ", " : "") + most[i].second + " x" + std::to_string(most[i].first);
         }
-        LOG("[time] %3.0f s: %llu frames, %llu reads of %.1f MB%s%s; messages: %s\n", double(plat_now_ns() - g_begin) / 1e9, (unsigned long long)(frames - frames_before),
+        LOG("[time] %3.0f s: %llu frames%s, %llu reads of %.1f MB%s%s; messages: %s\n", double(plat_now_ns() - g_begin) / 1e9, (unsigned long long)(frames - frames_before), vulkan_busy().c_str(),
             (unsigned long long)(r.reads - read_before.reads), double(r.bytes - read_before.bytes) / 1e6, r.reads != read_before.reads ? ", the last from " : "", r.reads != read_before.reads ? r.last.c_str() : "", s.c_str());
+        // The first time that the picture stands still for long: what every thread is doing. Whoever sees the report was not there.
+        if (still >= 0 && (still = frames == frames_before ? still + 1 : 0) == 2) still = -1, look("still", 8);
         read_before = r, frames_before = frames;
     }
 }
@@ -69,32 +76,13 @@ void sample(int) {
     s.thread = pid_t(syscall(SYS_gettid));
     __atomic_store_n(&s.n, backtrace(s.at, kDepth), __ATOMIC_RELEASE);
 }
-}  // namespace
-
-void watch_begin() {
-    g_begin = plat_now_ns();
-    std::thread(timeline).detach();
-}
-
-void watch_thread() {
-    thread_local Gone here;
-    if (here.host) [[likely]] return;
-    const KThread *t = kernel_current_thread();
-    if (!t) return;
-    here.host = pid_t(syscall(SYS_gettid));
-    std::lock_guard l(g_lock);
-    g_threads.push_back({here.host, t->id});
-}
-
-void watch_message(const char *to, uint32_t command, uint32_t result) {
-    std::lock_guard l(g_lock);
-    Count &n = g_messages[{to, command}];
-    n.times++, n.result = result, n.last = plat_now_ns();
-}
-
-void watch_look() {
-    g_samples = static_cast<Sample *>(calloc(kSamples, sizeof(Sample)));
+void look(const char *tag, size_t lines) {
+    static std::mutex one;
+    std::lock_guard alone(one);
+    if (!g_samples) g_samples = static_cast<Sample *>(calloc(kSamples, sizeof(Sample)));
     if (!g_samples) return;
+    for (int i = 0; i < kSamples; i++) g_samples[i].n = 0;
+    g_sampled = 0;
     struct sigaction a = {};
     a.sa_handler = sample, a.sa_flags = SA_RESTART;
     sigaction(SIGUSR2, &a, nullptr);
@@ -121,13 +109,38 @@ void watch_look() {
         }
         for (const std::string &f : here) found[ids[s.thread]][f]++;
     }
-    LOG("[busy] %d looks at %zu threads; how often each function was there\n", rounds, ids.size());
+    LOG("[%s] %d looks at %zu threads; how often each function was there\n", tag, rounds, ids.size());
     for (const auto &[id, all] : found) {
         std::vector<std::pair<int, std::string>> most;
         for (const auto &[f, times] : all) most.push_back({times, f});
         std::sort(most.rbegin(), most.rend());
-        for (size_t i = 0; i < most.size() && i < 60; i++) LOG("[busy] thread %llu: %d %s\n", (unsigned long long)id, most[i].first, most[i].second.c_str());
+        for (size_t i = 0; i < most.size() && i < lines; i++) LOG("[%s] thread %llu: %d %s\n", tag, (unsigned long long)id, most[i].first, most[i].second.c_str());
     }
+}
+}  // namespace
+
+void watch_look() { look("busy", 60); }
+
+void watch_begin(uint64_t tick) {
+    if (tick) g_tick = tick;
+    g_begin = plat_now_ns();
+    std::thread(timeline).detach();
+}
+
+void watch_thread() {
+    thread_local Gone here;
+    if (here.host) [[likely]] return;
+    const KThread *t = kernel_current_thread();
+    if (!t) return;
+    here.host = pid_t(syscall(SYS_gettid));
+    std::lock_guard l(g_lock);
+    g_threads.push_back({here.host, t->id});
+}
+
+void watch_message(const char *to, uint32_t command, uint32_t result) {
+    std::lock_guard l(g_lock);
+    Count &n = g_messages[{to, command}];
+    n.times++, n.result = result, n.last = plat_now_ns();
 }
 
 void watch_report() {

@@ -13,7 +13,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | Under way, see below |
 | 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | **Done** on the owner's PC: 5,264 frames at 29.5 a second in a start of 180 seconds (the twentieth), ended by the time limit. The twenty-first drew its loading screen |
 | 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | Reached in the twenty-sixth start: 600 seconds without a crash at 30 frames a second, the last 500 or so of them in the main menu and its settings, moved through with timed buttons. Still to do for the full check: 10 minutes in the menu itself |
-| 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | Under way: the twenty-seventh start got into the loading and crashed there, see "Next step" |
+| 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | Under way: the twenty-eighth start got further into the loading, stood still for minutes and crashed, see "Next step" |
 | 8 | Gameplay | A full match against the AI finishes with the right score and clock; screenshots compared with the Switch at fixed points | |
 | 9 | Audio and presentation | Crowd, commentary, music and replays present through a full match | The sound service exists and keeps time; what it receives is not audible yet |
 | 10 | Steam Deck | Profiled on a Deck: average, 1% low and frame times recorded for each preset; 40 FPS preset holds within 25 ms for 99% of frames | |
@@ -70,10 +70,18 @@ Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
 - Confirmed (twenty-seventh start): the window opens on the owner's PC and follows what is pressed by hand. From the menu, "Kick Off" and five times
   A led into the loading of a match: licensed teams, commentary and stadium data were read. All 103 shaders were translated. After about 50 seconds the game
   crashed on a copy from `0x82c800`, which is an offset without its base.
-- Probable: the cause was the runtime's `nvnBufferMap`, which gave an address for a buffer that only the graphics processor reaches, while
-  `nvnMemoryPoolMap` gave none for the same memory. The game works out a copy's source from the difference, and the base cancelled out. deko3d, an
-  open library for the same hardware, gives no address in this case, and so does the runtime now. The copies "without an address" since the seventeenth start
-  would have the same cause; none should be left in the next report. If one is, the report shows what led to it, and the game goes on.
+- Confirmed (twenty-eighth start): the cause was the runtime's `nvnBufferMap`, which gave an address for buffers whose pool's flags keep the processor
+  out. The game works out a copy's source from the difference between that and the buffer's address, and the base cancelled out. A first repair covered only
+  virtual pools, which was too narrow: such addresses were asked for 723 times, and exactly 723 copies were lost. Now no such pool gives one, as in deko3d,
+  an open library for the same hardware. None of these copies should be left in the next report.
+- Confirmed (twenty-eighth start): from second 70 of the loading, the picture stood still twice, for about 80 and 70 seconds. 198.6 seconds went into working off
+  command lists, 7.4 of them into waiting for the card. So the runtime's own work held the game up.
+- Unknown: which part of that work. Measured with RADV's compiler for this card, without the card: a made-up shader with 400 conditions takes 7.9 seconds when its
+  branches are one big switch in a loop, as the runtime had them, and 1.0 second as nested code, which it writes now. Whether the match's shaders are that long is
+  not known. Also changed: the table of memory for shaders that follow addresses was made anew for every draw, with up to a thousand entries that each access searched one
+  by one. The next report gives the time and the slowest case of each step, and what every thread is doing the first time the picture stands still.
+- Unknown: the crash at the end, in `main+0x4a95b90`. It may follow from the lost copies. The report now also shows the machine's registers and the instruction.
+- Three shaders could not be translated for want of the instructions `TXD` and `ATOM`; both are in now, checked with test shaders, not with the game's.
 - Unknown: whether everything that a match needs is there: geometry and tessellation shaders, targets with several layers and samples are not.
 - Unknown: why the pages of the user agreement are slower.
 

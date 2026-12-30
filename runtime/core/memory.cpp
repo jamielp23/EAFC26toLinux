@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -222,6 +223,7 @@ void memory_release(uint64_t at, uint64_t n) {
     munmap(host(at), (n + 0xFFFF) & ~0xFFFFull);
 }
 
+std::atomic<uint64_t> g_changes;
 // From now on `to`, in a reserved range, stands for the guest memory at `from`. Without `from` it stands for none again.
 bool memory_alias(uint64_t to, uint64_t from, uint64_t n) {
     if (!aligned(to | from, n)) return false;
@@ -237,8 +239,10 @@ bool memory_alias(uint64_t to, uint64_t from, uint64_t n) {
     cut(to), cut(to + n);
     g_pieces.erase(g_pieces.lower_bound(to), g_pieces.lower_bound(to + n));
     if (from) g_pieces[to] = {to + n, from};
+    g_changes++;
     return true;
 }
+uint64_t memory_changes() { return g_changes; }
 
 std::vector<AliasPiece> memory_pieces() {
     std::lock_guard l(g_lock);

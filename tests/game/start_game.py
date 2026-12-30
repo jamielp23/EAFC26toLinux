@@ -12,6 +12,7 @@ import ctypes
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 
@@ -59,6 +60,14 @@ def card():
     except OSError:
         return '[vulkan] there is no /dev/dri: the container was made without --device /dev/dri, or there is no graphics card'
     return '[vulkan] /dev/dri: ' + ', '.join(f'{f} ({"may be used" if os.access("/dev/dri/" + f, os.R_OK | os.W_OK) else "may not be used"})' for f in found)
+
+
+def shortened(lines):
+    """The beginning and the end; of what lies between, only what says how the time went."""
+    if len(lines) <= FIRST + LAST:
+        return lines
+    between = [x for x in lines[FIRST:-LAST] if re.match(r'\[still\] |\[time\] +\d+ s: |\[vulkan\] [\d.]+ s for ', x)]
+    return lines[:FIRST] + [f'... {len(lines) - FIRST - LAST - len(between)} lines left out here ...', *between, '...'] + lines[-LAST:]
 
 
 def main():
@@ -141,7 +150,7 @@ def main():
         shaders.append(f"[start] setjmp is marked in {sum(m['stats'].get('setjmp', 0) for m in json.load(f))} places")
     fault += [x[:900] for x in lines if x.startswith('[pixel]')][:1500]
     lines = [x for x in lines if not x.startswith('[pixel]')]
-    kept = lines if len(lines) <= FIRST + LAST else lines[:FIRST] + [f'... {len(lines) - FIRST - LAST} lines left out ...'] + lines[-LAST:]
+    kept = shortened(lines)
     report = os.path.join(out, 'start-report.txt')
     with open(report, 'w', encoding='utf-8') as f:
         f.write('\n'.join([f'The program {ended}; {len(lines)} lines', *shaders, *fault, *(x[:600] for x in kept)]) + '\n')

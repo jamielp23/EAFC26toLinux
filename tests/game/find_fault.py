@@ -80,6 +80,16 @@ def origin(lines, at):
     return ['crashed: ' + short(line)] + back(lines, at - 1, wanted, STEPS - 1)[0]
 
 
+def machine(program, start, place):
+    """The machine instruction at `place` and the few before it, for what no line explains."""
+    text = output('objdump', '-d', '--no-show-raw-insn', f'--start-address={start:#x}', f'--stop-address={place + 16:#x}', program)
+    lines = [x for x in text.splitlines() if re.match(r'\s*[0-9a-f]+:\t', x)]
+    at = next((i for i, x in enumerate(lines) if int(x.split(':')[0], 16) == place), None)
+    if at is None:
+        return ['machine: no instruction begins there']
+    return [('crashed, machine: ' if i == at else 'machine: ') + ' '.join(lines[i].split()) for i in range(max(0, at - 6), at + 1)]
+
+
 def in_game(name, offset, size, folder):
     """The lines of the C file with this function and the index of the one at `offset`; or a text that says why not."""
     for file in sorted(os.listdir(folder)):
@@ -157,7 +167,7 @@ def summary(log, program, folder):
             elif re.fullmatch(r'f_[0-9a-f]+', name):
                 out.append(f'in the game, {name}')
                 found = in_game(name, p - start, size, folder)
-                out += [found] if isinstance(found, str) else origin(*found)
+                out += [found, *machine(program, start, p)] if isinstance(found, str) else origin(*found)
             elif name:
                 line = output('addr2line', '-e', program, hex(p)).split()[0]
                 called = output('c++filt', name).strip()

@@ -93,6 +93,7 @@ uint64_t host_symbol(std::string_view s) {
 
 int run(int argc, char **argv) {
     int seconds = 60;
+    uint64_t tick = 0;
     uint64_t test = 0;  // what the test program is to do at its end: the second argument of nn::init::Start, unused by the console
     std::vector<const char *> files;
     const char *romfs = nullptr, *saves = "saves", *pictures = nullptr;
@@ -106,7 +107,7 @@ int run(int argc, char **argv) {
             return true;
         };
         if (number("--title=", g_process.title_id) || number("--resource=", g_process.system_resource) || number("--stack=", g_process.stack) ||
-            number("--priority=", g_process.priority) || number("--seconds=", seconds) || number("--test=", test))
+            number("--priority=", g_process.priority) || number("--seconds=", seconds) || number("--test=", test) || number("--tick=", tick))
             continue;
         if (a.starts_with("--romfs=")) { romfs = argv[i] + 8; continue; }
         if (a.starts_with("--saves=")) { saves = argv[i] + 8; continue; }
@@ -145,7 +146,7 @@ int run(int argc, char **argv) {
     const LinkReport report = g_loader.link(host_symbol);
     for (const std::string &u : report.unresolved) LOG("[start] nothing provides %s\n", u.c_str());
     memory_init();
-    watch_begin();
+    watch_begin(tick);
     tls_link(report);
     std::string why;
     if (romfs && !romfs_open(romfs, why)) throw LoadError("RomFS: " + why);

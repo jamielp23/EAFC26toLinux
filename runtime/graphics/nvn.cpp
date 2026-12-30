@@ -204,18 +204,16 @@ void pool_ends(Cpu *c) {
     }
     original(c);
 }
-std::atomic<unsigned> g_odd_maps;  // real memory that was asked for although its flags keep the processor out: it is given
-void pool_map(Cpu *c) {  // (the processor has no access to a virtual pool)
+// A pool whose flags keep the processor out has no address for it, whether the pool is virtual or not. The same goes for a buffer in one. FC 26
+// depends on it: it adds the distance from here to a buffer's address, which then has to be the whole address.
+void pool_map(Cpu *c) {
     const NvnPool *p = HOST(NvnPool, c->x[0]);
-    c->x[0] = p->flags & kVirtual ? 0 : p->storage;
-    if (!(p->flags & kVirtual) && p->flags & kNoProcessor) g_odd_maps++;
+    c->x[0] = p->flags & (kVirtual | kNoProcessor) ? 0 : p->storage;
 }
-// The same for a buffer in one. FC 26 depends on it: it adds the distance from here to a buffer's address, which has to be the whole address.
 void buffer_map(Cpu *c) {
     static const HostFn original = theirs("nvnBufferMap");
     const NvnPool *p = HOST(NvnPool, LD64(c->x[0] + 8));  // (LASRecomp's layout: pool at 8)
-    if (p && p->flags & kVirtual) { c->x[0] = 0; return; }
-    if (p && p->flags & kNoProcessor) g_odd_maps++;
+    if (p && p->flags & (kVirtual | kNoProcessor)) { c->x[0] = 0; return; }
     original(c);
 }
 // (pool, how many, requests). The layout of a request is assumed: nothing public that is at hand describes it. So everything is checked.
@@ -424,7 +422,6 @@ void graphics_report() {
     if (frames > 1) LOG(", %.1f frames a second", double(frames - 1) * 1e9 / double(g_last_frame - g_first_frame));
     LOG("\n");
     if (g_no_address) LOG("[nvn] ATTENTION: %u copies without an address were left out\n", g_no_address.load());
-    if (g_odd_maps) LOG("[nvn] %u times memory was asked for that the processor has no access to by its flags\n", g_odd_maps.load());
     if (g_virtual_pools) LOG("[nvn] %u virtual memory pools, %u pieces given memory, %u without memory again\n", g_virtual_pools, g_mapped, g_unmapped);
     static const char *const names[CMD_COUNT] = {
         "end", "jump", "call", "program", "blend", "channel mask", "colour", "depth stencil", "multisample", "polygon", "vertex attributes", "vertex streams", "vertex buffers",

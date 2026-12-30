@@ -73,9 +73,11 @@ CORRECTIONS = {'kernel.c': [(
                        (('Texture', ONE_OLD, 0), ('SeparateTexture', ONE_OLD, 1), ('SeparateSampler', ' (void)c; ', 2))]],
     # Shader instructions that the translator lacks (graphics/maxwell_extra.inc)
     'nvn/maxwell/translate.c': [
+        # Branches as nested ifs and loops, as LASRecomp has it on AMD: compilers take many times longer over one big switch in a loop
+        ('bool maxwell_glsl_structured;', 'bool maxwell_glsl_structured = true;'),
         ('    bool fail;\n    bool branchy;', '    uint32_t x_float, x_whole, x_image, x_raw, x_atomic;  // by kind of view: descriptor arrays in use\n'
          '    bool x_sampler, x_compare, x_shared, x_vote, x_memory, x_memory_store;\n    bool fail;\n    bool branchy;'),
-        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_RANGES 17\n#define X_RANGES_MOST 1024\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
+        ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_BOUND 17\n#define X_BOUND_MOST 32\n#define X_RANGES 19\n#define X_RANGES_MOST 1024\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
         ('        if (bits(w, 40, 1)) fail(c, "bfe brev");\n        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", R(a), bv);',
          '        char rv[80];\n        if (bits(w, 40, 1) && !c->glsl) fail(c, "bfe brev");\n        sprintf(rv, bits(w, 40, 1) ? "bitfieldReverse(%s)" : "%s", R(a));\n'
          '        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", rv, bv);'),
