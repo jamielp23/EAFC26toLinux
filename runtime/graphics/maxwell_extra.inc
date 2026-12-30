@@ -354,6 +354,13 @@ static bool x_instruction(Ctx *c, uint64_t w) {
         if (bits(w, constant ? 56 : 37, 1)) sp(&c->body, "      v = ~v + uint64_t(1);\n");
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = %s + uint(v >> %d);\n", d, other, scale ? 32 - scale : 0); }
         sp(&c->body, "    }\n");
+    } else if ((op & 0xFFF8) == 0x5BD0 || (op & 0xFFF8) == 0x4BD0 || (op & 0xFEF8) == 0x36D0) {  // LEA: a number moved to the left, and another added
+        char other[256];
+        if (op >> 12 == 5) snprintf(other, sizeof other, "%s", R((int)bits(w, 20, 8)));
+        else if (op >> 12 == 4) cbuf_ref(c, (int)bits(w, 34, 5), bits(w, 20, 14) * 4, NULL, other);
+        else snprintf(other, sizeof other, "0x%xu", (uint32_t)bits(w, 20, 19) | (bits(w, 56, 1) ? 0xFFF80000u : 0));
+        if (bits(w, 46, 2) || bits(w, 48, 3) != PT) { fail(c, "LEA with a carry or a condition"); return true; }
+        if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "    r%d = ((%s%s) << %d) + %s;\n", d, bits(w, 45, 1) ? "0u - " : "", R(a), (int)bits(w, 39, 5), other); }
     } else if ((op & 0xFFF8) == 0x50D8) {  // VOTE among the invocations that run together (the console: 32, here what the driver has)
         static const char *const names[3] = {"subgroupAll", "subgroupAny", "subgroupAllEqual"};
         const int what = (int)bits(w, 48, 2), p = (int)bits(w, 45, 3);

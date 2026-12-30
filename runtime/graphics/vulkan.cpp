@@ -699,7 +699,7 @@ Shader *shader(const Code &code, int stage, ShaderKey key) {
 
 // ---- the state that the commands build up (it outlasts a list, as LASRecomp has it)
 struct Range { uint64_t at, size; };
-constexpr uint32_t kRanges = 1024, kBound = 32;  // X_RANGES_MOST, X_BOUND_MOST in maxwell_extra.inc
+constexpr uint32_t kRanges = 2048, kBound = 32;  // X_RANGES_MOST, X_BOUND_MOST in maxwell_extra.inc
 struct Targets {
     int n;
     NvnTexture *colour[8], *depth;

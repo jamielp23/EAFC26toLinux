@@ -83,15 +83,24 @@ Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
   switch refuted as the cause; that was wrong, since these four had never been turned into nested code.
 - Confirmed with a test shader: a jump through a table (`BRX`) led to the big switch, because the table lies in the shader's constants and the runtime did not pass
   them to the translator. It does now, and the test shader comes out as nested code with the right results.
-- Probable: that is the reason for the game's four, too. The next report has their new building times, and what is left as a big switch and why.
+- Confirmed (thirty-second start): that was the reason for the game's four, too. No shader is left as a big switch, and no pipeline took longer than 0.49 seconds.
 - New: pipelines that a start needed are written down (`shaders/compiled/pipelines-*`), and the next start builds them ahead on up to eight threads.
 - Confirmed (twenty-ninth start): the crash in `main+0x4a95b90` is still there with all copies made, so it does not follow from them. The program wrote through a
   register of the PC's processor that held an address of the runtime's own code.
 - Refuted (thirty-first start): that `longjmp` causes this crash. Functions that call `setjmp` now keep their frame on the PC's stack, which repaired a real
   fault that a test reproduces, but the game crashed at the same place as before.
-- Unknown: the cause. The next start compiles the file with that function without the optimiser (`SUSPECTS` in `tests/game/find_fault.py`), so that a crash can be
-  put down to one operation. It also lists which instructions can have set the register in the optimised code. If the crash is gone with that, it came from the
-  optimised code and is not solved.
+- Confirmed (thirty-second start, 496 seconds): with that one file compiled without the optimiser, the game got past the place and into the scenes before a
+  match, Atlanta United against Orlando City: titles, commentators and both line-ups are drawn. The scene behind them stays black, at 9 to 21 frames a second. The
+  optimised function read a place on the stack that no instruction before it had written.
+- Confirmed: the cause is a fault in clang 18.1.3. In functions of 10,000 blocks and more, its CodeGenPrepare step puts the calculation of an address behind the
+  code that uses it. Reproduced here with a made-up function, down to that step. `-mllvm -cgpp-huge-func=1000000000` avoids it, and a function below the limit comes
+  out byte for byte the same with it. `start_game.py` compiles the files with such functions again and checks the machine code (`tests/game/unset_slots.cpp`).
+- Unknown: whether the new crash, in `main+0x4f18520` through a null pointer, is the same fault. If that function is a smaller one, its file is compiled
+  without the optimiser for the next start.
+- Confirmed: two fragment shaders were not translated, for want of `LEA`, and 34,445 draws were left out. It is there now. The table of memory for shaders was
+  too small as well (1,024 pieces, now 2,048).
+- Probable: those two are among the reasons for the black scene.
+- New: when the frame rate stays below two thirds of its best for 30 seconds, the report says which functions take the time (`[speed]`).
 - Unknown: why the main menu has a black background in the twenty-ninth start's picture, and what the 472 texture numbers without a texture are.
 - Unknown: whether everything that a match needs is there: geometry and tessellation shaders, targets with several layers and samples are not.
 - Unknown: why the pages of the user agreement are slower.

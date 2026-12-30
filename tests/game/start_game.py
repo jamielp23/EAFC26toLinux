@@ -81,7 +81,7 @@ def shortened(lines):
     """The beginning and the end; of what lies between, only what says how the time went."""
     if len(lines) <= FIRST + LAST:
         return lines
-    between = [x for x in lines[FIRST:-LAST] if re.match(r'\[still\] |\[time\] +\d+ s: |\[vulkan\] [\d.]+ s for ', x)]
+    between = [x for x in lines[FIRST:-LAST] if re.match(r'\[still\] |\[speed\] |\[time\] +\d+ s: |\[vulkan\] [\d.]+ s for ', x)]
     return lines[:FIRST] + [f'... {len(lines) - FIRST - LAST - len(between)} lines left out here ...', *between, '...'] + lines[-LAST:]
 
 
@@ -137,7 +137,9 @@ def main():
     host = runtime_build.build(os.path.join(out, 'runtime'))
     run_game.say('2/3 Linking it with the game (this can take a minute)')
     program = os.path.join(out, 'start')
+    compiler = run_game.huge(out, max(1, min(os.cpu_count() or 1, int(run_game.memory_gb() / run_game.MEMORY_PER_JOB))))
     instead, suspects = find_fault.suspects(out, run_game.say)
+    suspects = compiler + suspects
     runtime_build.link([instead.get(o, o) for f in sorted(code) for o in [os.path.join(out, f + '.o')]] + host, program)
     run_game.say(f'3/3 Starting the game, for at most {a.seconds} seconds')
     seen = os.path.join(out, 'pictures')

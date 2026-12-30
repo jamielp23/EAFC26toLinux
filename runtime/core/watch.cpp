@@ -39,7 +39,7 @@ void look(const char *tag, size_t lines);
 uint64_t g_tick = 10;  // seconds
 
 void timeline() {
-    int still = 0;
+    int still = 0, slow = 0;
     FileReads read_before{};
     uint64_t frames_before = 0;
     for (;;) {
@@ -61,6 +61,10 @@ void timeline() {
             (unsigned long long)(r.reads - read_before.reads), double(r.bytes - read_before.bytes) / 1e6, r.reads != read_before.reads ? ", the last from " : "", r.reads != read_before.reads ? r.last.c_str() : "", s.c_str());
         // The first time that the picture stands still for long: what every thread is doing. Whoever sees the report was not there.
         if (still >= 0 && (still = frames == frames_before ? still + 1 : 0) == 2) still = -1, look("still", 8);
+        // And when it has run at less than two thirds of its best speed for half a minute: which functions take the time.
+        static uint64_t best = 0;
+        best = std::max(best, frames - frames_before);
+        if (slow >= 0 && (slow = frames != frames_before && (frames - frames_before) * 3 < best * 2 ? slow + 1 : 0) == 3) slow = -1, look("speed", 10);
         read_before = r, frames_before = frames;
     }
 }
@@ -96,12 +100,17 @@ void look(const char *tag, size_t lines) {
         usleep(5000);
     }
     usleep(50000);
+    std::map<uint64_t, std::map<std::string, int>> inside;  // the same for the innermost function alone
     std::map<uint64_t, std::map<std::string, int>> found;  // by thread: in how many looks a function was there
     std::map<void *, std::string> names;
     const int n = std::min(g_sampled.load(), kSamples);
     for (int i = 0; i < n; i++) {
         const Sample &s = g_samples[i];
         std::set<std::string> here;
+        if (__atomic_load_n(&s.n, __ATOMIC_ACQUIRE) > 2) {  // (after this handler and what called it)
+            const std::string at = host_place(reinterpret_cast<uint64_t>(s.at[2]));
+            inside[ids[s.thread]][at.empty() ? "a library" : at]++;
+        }
         for (int k = 0; k < __atomic_load_n(&s.n, __ATOMIC_ACQUIRE); k++) {
             const auto [it, first] = names.try_emplace(s.at[k]);
             if (first) it->second = host_place(reinterpret_cast<uint64_t>(s.at[k]));
@@ -115,6 +124,10 @@ void look(const char *tag, size_t lines) {
         for (const auto &[f, times] : all) most.push_back({times, f});
         std::sort(most.rbegin(), most.rend());
         for (size_t i = 0; i < most.size() && i < lines; i++) LOG("[%s] thread %llu: %d %s\n", tag, (unsigned long long)id, most[i].first, most[i].second.c_str());
+        most.clear();
+        for (const auto &[f, times] : inside[id]) most.push_back({times, f});
+        std::sort(most.rbegin(), most.rend());
+        for (size_t i = 0; i < most.size() && i < 5; i++) LOG("[%s] thread %llu itself: %d %s\n", tag, (unsigned long long)id, most[i].first, most[i].second.c_str());
     }
 }
 }  // namespace

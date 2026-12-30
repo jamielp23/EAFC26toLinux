@@ -35,6 +35,11 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [os.path.join(ROOT, 'recompiler'), os.path.join(ROOT, 'tools', 'analysis')]
 
 CFLAGS = ['-O1', '-fno-strict-aliasing', '-w', '-march=x86-64-v3', '-mllvm', '-disable-licm-promotion']
+# clang 18 goes through a function of 10,000 blocks and more in a way of its own (CodeGenPrepare's FreshBBs), and there it puts the calculation of an address
+# behind the code that uses it. The register or the place on the stack then holds whatever was there before, and the program crashes or writes
+# somewhere. Smaller functions come out the same with or without this, so it is not part of CFLAGS: that would compile all files again.
+HUGE = ['-mllvm', '-cgpp-huge-func=1000000000']
+HUGE_BYTES = 40000  # of machine code: 10,000 blocks do not fit into less
 INCLUDE = [os.path.join(ROOT, 'runtime', 'include'), os.path.join(ROOT, 'runtime', 'loader'), os.path.join(LAS, 'runtime')]
 # Kept in step with compare.cpp.
 SCRATCH, SCRATCH_SIZE, STACK, STACK_SIZE = 0x6FD0000000, 0x4000, 0x6FE0000000, 0x40000
@@ -110,6 +115,61 @@ def reason(r):
     return '; '.join(out)
 
 
+def huge(folder, jobs):
+    """The C files whose objects have such big functions and were compiled without HUGE: compiles them again. Returns lines for the report: how many, and
+    which functions had been wrong (unset_slots.cpp looks for that in the machine code, before and after)."""
+    seen = os.path.join(folder, 'huge.json')
+    try:
+        with open(seen) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    objects = [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if re.fullmatch(r'\w+_\d+\.c\.o', f)]
+    objects = [o for o in objects if known.get(os.path.basename(o)) != os.path.getmtime(o)]
+    if not objects:
+        return []
+    checker = os.path.join(folder, 'unset_slots')
+    subprocess.run(['clang++', '-std=c++20', '-O2', os.path.join(HERE, 'unset_slots.cpp'), '-o', checker], check=True)
+
+    def biggest(o):
+        sizes = [int(p[1], 16) for p in (x.split() for x in subprocess.run(['nm', '-S', o], capture_output=True, text=True, check=True).stdout.splitlines()) if len(p) == 4 and p[2] in 'tT']
+        return max(sizes, default=0)
+
+    def wrong(o):
+        with subprocess.Popen(['objdump', '-d', '--no-show-raw-insn', o], stdout=subprocess.PIPE) as p:
+            r = subprocess.run([checker], stdin=p.stdout, capture_output=True, text=True, check=True)
+        return Counter(x.split()[0] for x in r.stdout.splitlines())
+    inc = [x for d in INCLUDE for x in ('-I', d)]
+
+    def again(o):
+        before, how = wrong(o), HUGE
+        try:
+            subprocess.run(['clang', *CFLAGS, *HUGE, *inc, '-c', o[:-2], '-o', o + '.part'], check=True, capture_output=True, preexec_fn=more_stack, timeout=1800)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):  # (without that step the code is a little longer, but right)
+            how = ['-mllvm', '-disable-cgp']
+            if subprocess.run(['clang', *CFLAGS, *how, *inc, '-c', o[:-2], '-o', o + '.part'], capture_output=True, preexec_fn=more_stack).returncode:
+                return o, before, before, 'does not compile, left as it was'
+        after = wrong(o + '.part')
+        os.replace(o + '.part', o)
+        return o, before, after, how[1]
+    with ThreadPoolExecutor(jobs) as pool:
+        big = [o for o, n in zip(objects, pool.map(biggest, objects)) if n >= HUGE_BYTES]
+        if big:
+            say(f'  Compiling {len(big)} files with very big functions again: clang makes mistakes there without an option (this can take some minutes)')
+        big.sort(key=os.path.getsize, reverse=True)
+        results = list(pool.map(again, big))
+    out = [f'[compiler] {len(big)} of {len(objects)} files have functions of {HUGE_BYTES} bytes and more; compiled again']
+    for o, before, after, how in results:
+        name = os.path.basename(o)[:-4]
+        out += [f'[compiler] {name}: {f} had {n} reads of a place on the stack that nothing wrote; now {after.get(f, 0)} ({how})' for f, n in before.items()]
+        out += [f'[compiler] {name}: {f} still has {n} ({how})' for f, n in after.items() if f not in before]
+        if how != HUGE[1] and not before:
+            out.append(f'[compiler] {name}: {how}')
+    with open(seen, 'w') as f:
+        json.dump(known | {os.path.basename(o): os.path.getmtime(o) for o in objects}, f)
+    return out
+
+
 # What is tried, in this order, for a file that failed. The report says which one worked: that tells the cause.
 REMEDIES = [('alone, 1 GB of stack', []), ('without optimisation', ['-O0'])]
 
@@ -146,7 +206,7 @@ def compile_all(folder, jobs, names, extra):
     for c in [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith('.c')] + extra:
         o = os.path.join(folder, os.path.basename(c)) + '.o'
         objects.append(o)
-        cmd = ['clang++', '-std=c++20', '-O2', '-march=x86-64-v3'] if c.endswith('.cpp') else ['clang', *CFLAGS]
+        cmd = ['clang++', '-std=c++20', '-O2', '-march=x86-64-v3'] if c.endswith('.cpp') else ['clang', *CFLAGS, *HUGE]
         if not same or c in extra or not os.path.exists(o) or os.path.getmtime(o) <= max(newest, os.path.getmtime(c)):
             todo.append((os.path.getsize(c), [*cmd, *inc, '-c', c, '-o', o + '.part'], o))
     if not same:

@@ -206,9 +206,10 @@ def main():
     os.makedirs(folder)
     file = find_fault.file_of(name, code)
     shutil.copy(os.path.join(code, file), folder), shutil.copy(os.path.join(build, file + '.o'), folder)
-    known, find_fault.SUSPECTS = find_fault.SUSPECTS, {name: ([], '13')}
+    known = find_fault.SUSPECTS, run_game.HUGE_BYTES
+    find_fault.SUSPECTS, run_game.HUGE_BYTES = {name: ([], '13')}, 1 << 30  # (the test's function is a big one)
     instead, lines = find_fault.suspects(folder)
-    find_fault.SUSPECTS = known
+    find_fault.SUSPECTS, run_game.HUGE_BYTES = known
     plain = os.path.join(build, 'plain')
     runtime_build.link([instead.get(os.path.join(folder, os.path.basename(o)), o) for o in objects] + runtime_build.build(os.path.join(build, 'host')), plain)
     own = os.path.join(build, 'suspect', 'saves-2'), os.path.join(build, 'suspect', 'shaders-2')

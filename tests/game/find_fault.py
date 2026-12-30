@@ -17,7 +17,8 @@ STEPS = 8
 # Functions whose crash no line explained. Their files are compiled without the optimiser for the next start (start_game.py): each operation
 # then has its own machine code, and the report can name it. If the crash is gone with that, it came from the optimised code and is NOT solved.
 # With each, the machine instructions at which the optimised version crashed, to look at them again.
-SUSPECTS = {'f_7004a95b90': (['or (%rcx),%rax', 'mov %rax,0x0(%r13)'], '13')}
+# (Not for functions big enough for the fault that run_game.HUGE avoids: they are compiled anew already.)
+SUSPECTS = {'f_7004f18520': ([], '')}
 SET = r'c->x\[(\d+)\]\s*=(?!=)'
 
 
@@ -120,9 +121,13 @@ def suspects(folder, say=print):
         c = os.path.join(folder, file)
         o, plain = c + '.o', c + '.plain.o'
         try:
-            insns = machine_code.disassemble(o, name)
-            places = machine_code.like(insns, pattern)
-            out.append(f'{name}: {len(insns)} machine instructions, {len(places)} places like the one of the crash')
+            size = next((s for n, _a, s in symbols(o) if n == name), 0)
+            if size >= run_game.HUGE_BYTES:
+                out.append(f'{name}: {size} bytes, so big that only its new compilation is tried')
+                continue
+            insns = machine_code.disassemble(o, name) if pattern else []
+            places = machine_code.like(insns, pattern) if pattern else []
+            out.append(f'{name}: {size} bytes, {len(places)} places like the one of the crash')
             for p in places[:3]:
                 out += machine_code.origin(insns, p, register)
             if not os.path.exists(plain) or os.path.getmtime(plain) <= max(os.path.getmtime(c), os.path.getmtime(o)):
@@ -225,9 +230,12 @@ def summary(log, program, folder):
             elif re.fullmatch(r'f_[0-9a-f]+', name):
                 out.append(f'in the game, {name}')
                 found = in_game(name, p - start, size, folder)
-                out += origin(*found) if not isinstance(found, str) else [found, *machine(program, start, p)]
+                clear = not isinstance(found, str) and 'ea' in found[0][found[1]]
+                out += [found] if isinstance(found, str) else origin(*found)
+                if not clear:  # (a line that touches no memory does not explain it either)
+                    out += machine(program, start, p)
                 out += pointers(log, table, p)
-                if isinstance(found, str) and (m := re.search(r'\(%r(1[0-5]|[89]|[a-ds][ipx])\)$', machine(program, start, p)[-1])):
+                if not clear and (m := re.search(r'\(%r(1[0-5]|[89]|[a-ds][ipx])\)(?:,%\w+)*$', machine(program, start, p)[-1])):
                     out += machine_code.origin(machine_code.disassemble(program, name), p, m[1])
             elif name:
                 line = output('addr2line', '-e', program, hex(p)).split()[0]

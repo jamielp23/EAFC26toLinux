@@ -209,6 +209,12 @@ def program():
     for name, more, then, signed, want in (('least', 0, 5, 0, 5), ('greatest', 1, 6, 0, 0xFFFFFFF0), ('least with signs', 0, 5, 1, 0xFFFFFFF0), ('clamped', 1, 5, 1, 5), ('sum', 0, 4, 0, 12)):
         s.op(0x3A00, (0, 8), (8, 13), (20, 14), (28, 6), (36, 6), (39, 15), (48, signed), (49, signed), (50, 1), (51, then), (54, signed), (56, more))
         s.out('VMNMX ' + name, 8, want)
+    # LEA with a register, a constant and a number, and the one that the game uses in two shaders (its own registers and numbers, 0x36D7040002D7394A)
+    s.op(0x5BD7, (0, 8), (8, 15), (20, 13), (39, 4)), s.out('LEA', 8, 5 * 16 + 7)
+    s.op(0x5BD7, (0, 8), (8, 15), (20, 13), (39, 4), (45, 1)), s.out('LEA negated', 8, (7 - 5 * 16) & 0xFFFFFFFF)
+    s.number(9, 0x3000), s.op(0x4BD7, (0, 8), (8, 15), (20, s.numbers.index(0x3000)), (34, 2), (39, 1)), s.out('LEA with a constant', 8, 0x300A)
+    s.op(0x36D7, (0, 8), (8, 15), (20, 0x2D), (39, 8)), s.out('LEA with a number', 8, 5 * 256 + 0x2D)
+    s.op(0x37D7, (0, 8), (8, 15), (20, 0x7FFFF), (39, 8)), s.out('LEA with a negative number', 8, 5 * 256 - 1)
     # LEA.HI: (r14:r13 << 5 >> 32) + r15, and with r14:r13 negated; BFE of a reversed word
     s.let(13, 0xF8000001), s.let(14, 0x23), s.let(15, 0x1000)
     s.op(0x5BDF, (0, 8), (8, 13), (20, 15), (28, 5), (39, 14))
