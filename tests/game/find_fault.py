@@ -121,13 +121,13 @@ def suspects(folder, say=print):
         c = os.path.join(folder, file)
         o, plain = c + '.o', c + '.plain.o'
         try:
-            size = next((s for n, _a, s in symbols(o) if n == name), 0)
-            if size >= run_game.HUGE_BYTES:
-                out.append(f'{name}: {size} bytes, so big that only its new compilation is tried')
+            insns = machine_code.disassemble(o, name)
+            jumps = sum(x.op.startswith('j') for x in insns)
+            if jumps >= run_game.HUGE_JUMPS:
+                out.append(f'{name}: {len(insns)} machine instructions with {jumps} jumps, so big that only its new compilation is tried')
                 continue
-            insns = machine_code.disassemble(o, name) if pattern else []
             places = machine_code.like(insns, pattern) if pattern else []
-            out.append(f'{name}: {size} bytes, {len(places)} places like the one of the crash')
+            out.append(f'{name}: {len(insns)} machine instructions with {jumps} jumps, {len(places)} places like the one of the crash')
             for p in places[:3]:
                 out += machine_code.origin(insns, p, register)
             if not os.path.exists(plain) or os.path.getmtime(plain) <= max(os.path.getmtime(c), os.path.getmtime(o)):

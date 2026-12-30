@@ -40,6 +40,7 @@ CFLAGS = ['-O1', '-fno-strict-aliasing', '-w', '-march=x86-64-v3', '-mllvm', '-d
 # somewhere. Smaller functions come out the same with or without this, so it is not part of CFLAGS: that would compile all files again.
 HUGE = ['-mllvm', '-cgpp-huge-func=1000000000']
 HUGE_BYTES = 40000  # of machine code: 10,000 blocks do not fit into less
+HUGE_JUMPS = 2500  # in the machine code: in a function of 24,900 such blocks, 12,800 are left
 INCLUDE = [os.path.join(ROOT, 'runtime', 'include'), os.path.join(ROOT, 'runtime', 'loader'), os.path.join(LAS, 'runtime')]
 # Kept in step with compare.cpp.
 SCRATCH, SCRATCH_SIZE, STACK, STACK_SIZE = 0x6FD0000000, 0x4000, 0x6FE0000000, 0x40000
@@ -116,8 +117,8 @@ def reason(r):
 
 
 def huge(folder, jobs):
-    """The C files whose objects have such big functions and were compiled without HUGE: compiles them again. Returns lines for the report: how many, and
-    which functions had been wrong (unset_slots.cpp looks for that in the machine code, before and after)."""
+    """Compiles the C files again whose objects have such big functions, or show the fault. Returns lines for the report: how many, and which functions had
+    been wrong. unset_slots.cpp looks for that in the machine code, before and after. Whatever goes wrong here, the start goes on."""
     seen = os.path.join(folder, 'huge.json')
     try:
         with open(seen) as f:
@@ -128,46 +129,71 @@ def huge(folder, jobs):
     objects = [o for o in objects if known.get(os.path.basename(o)) != os.path.getmtime(o)]
     if not objects:
         return []
+    out = []
+
+    def note(o, what):
+        if len(out) < 100:
+            out.append(f'[compiler] {os.path.basename(o)[:-4] if o else ""}: {what}')
     checker = os.path.join(folder, 'unset_slots')
-    subprocess.run(['clang++', '-std=c++20', '-O2', os.path.join(HERE, 'unset_slots.cpp'), '-o', checker], check=True)
+    r = subprocess.run(['clang++', '-std=c++20', '-O2', os.path.join(HERE, 'unset_slots.cpp'), '-o', checker], capture_output=True, text=True)
+    if r.returncode:
+        return [f'[compiler] the check of the machine code does not compile: {reason(r)}']
 
     def biggest(o):
-        sizes = [int(p[1], 16) for p in (x.split() for x in subprocess.run(['nm', '-S', o], capture_output=True, text=True, check=True).stdout.splitlines()) if len(p) == 4 and p[2] in 'tT']
-        return max(sizes, default=0)
+        text = subprocess.run(['nm', '-S', o], capture_output=True, text=True).stdout
+        return max((int(p[1], 16) for p in (x.split() for x in text.splitlines()) if len(p) == 4 and p[2] in 'tT'), default=0)
 
-    def wrong(o):
-        with subprocess.Popen(['objdump', '-d', '--no-show-raw-insn', o], stdout=subprocess.PIPE) as p:
-            r = subprocess.run([checker], stdin=p.stdout, capture_output=True, text=True, check=True)
-        return Counter(x.split()[0] for x in r.stdout.splitlines())
+    def check(o):
+        """(reads of what nothing wrote, by function; the functions with many jumps), or None"""
+        with subprocess.Popen(['objdump', '-d', '--no-show-raw-insn', o], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+            try:
+                r = subprocess.run([checker, str(HUGE_JUMPS)], stdin=p.stdout, capture_output=True, text=True, errors='replace', timeout=600)
+            except subprocess.TimeoutExpired:
+                r = None
+            p.stdout.close()
+        if r is None or r.returncode:
+            note(o, 'the check of the machine code failed: ' + (f'{r.returncode} {r.stderr.strip()[-160:]}' if r else 'over 10 minutes'))
+            return None
+        lines = [x.split() for x in r.stdout.splitlines()]
+        return Counter(x[0] for x in lines if x[0] != 'big'), [x[1] for x in lines if x[0] == 'big']
     inc = [x for d in INCLUDE for x in ('-I', d)]
+    count, began = [0], time.time()
 
-    def again(o):
-        before, how = wrong(o), HUGE
+    def again(job):
+        o, before = job
+        how = HUGE
         try:
             subprocess.run(['clang', *CFLAGS, *HUGE, *inc, '-c', o[:-2], '-o', o + '.part'], check=True, capture_output=True, preexec_fn=more_stack, timeout=1800)
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError):  # (without that step the code is a little longer, but right)
             how = ['-mllvm', '-disable-cgp']
             if subprocess.run(['clang', *CFLAGS, *how, *inc, '-c', o[:-2], '-o', o + '.part'], capture_output=True, preexec_fn=more_stack).returncode:
-                return o, before, before, 'does not compile, left as it was'
-        after = wrong(o + '.part')
+                note(o, 'does not compile again, left as it was')
+                return
+        after = check(o + '.part')
         os.replace(o + '.part', o)
-        return o, before, after, how[1]
+        for f in sorted(set(before) | set(after[0] if after else ())):
+            note(o, f'{f} had {before[f]} reads of a place on the stack that nothing wrote; now {after[0][f] if after else "not checked"} ({how[1]})')
+        known[os.path.basename(o)] = os.path.getmtime(o)
+        count[0] += 1
+        say(f'  {count[0]} of {len(wrong)} compiled, {(time.time() - began) / 60:.0f} min so far')
     with ThreadPoolExecutor(jobs) as pool:
         big = [o for o, n in zip(objects, pool.map(biggest, objects)) if n >= HUGE_BYTES]
         if big:
-            say(f'  Compiling {len(big)} files with very big functions again: clang makes mistakes there without an option (this can take some minutes)')
-        big.sort(key=os.path.getsize, reverse=True)
-        results = list(pool.map(again, big))
-    out = [f'[compiler] {len(big)} of {len(objects)} files have functions of {HUGE_BYTES} bytes and more; compiled again']
-    for o, before, after, how in results:
-        name = os.path.basename(o)[:-4]
-        out += [f'[compiler] {name}: {f} had {n} reads of a place on the stack that nothing wrote; now {after.get(f, 0)} ({how})' for f, n in before.items()]
-        out += [f'[compiler] {name}: {f} still has {n} ({how})' for f, n in after.items() if f not in before]
-        if how != HUGE[1] and not before:
-            out.append(f'[compiler] {name}: {how}')
+            say(f'  Checking the machine code of {len(big)} files with big functions')
+        looked = dict(zip(big, pool.map(check, big)))
+        # (One that cannot be checked is compiled again only if it is big enough for certain.)
+        wrong = [(o, found[0] if found else Counter()) for o, found in looked.items() if (found and any(found)) or (not found and biggest(o) >= 10 * HUGE_BYTES)]
+        wrong.sort(key=lambda x: os.path.getsize(x[0]), reverse=True)
+        if wrong:
+            say(f'  Compiling {len(wrong)} files with very big functions again: clang makes mistakes there without an option (this can take some minutes)')
+        began = time.time()
+        list(pool.map(again, wrong))
+    names = [f for found in looked.values() if found for f in found[1]]
+    known |= {os.path.basename(o): os.path.getmtime(o) for o in objects if o not in {x[0] for x in wrong}}
     with open(seen, 'w') as f:
-        json.dump(known | {os.path.basename(o): os.path.getmtime(o) for o in objects}, f)
-    return out
+        json.dump(known, f)
+    return [f'[compiler] {len(objects)} files looked at, {len(big)} with functions of {HUGE_BYTES} bytes and more, {len(names)} functions with {HUGE_JUMPS} jumps and more; '
+            f'{count[0]} of {len(wrong)} files compiled again in {(time.time() - began) / 60:.0f} min', '[compiler] those functions: ' + ' '.join(names[:40]), *out]
 
 
 # What is tried, in this order, for a file that failed. The report says which one worked: that tells the cause.

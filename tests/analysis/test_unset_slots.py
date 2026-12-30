@@ -37,6 +37,15 @@ right:                      # set on the way to the read, in a loop, by a wide s
     pop %rbx
     ret
     .size right, .-right
+    .type wide, @function
+wide:                       # a stack of 1 GB, as deep as a mistake could make it: no memory for all of it at once
+    sub $0x40000000, %rsp
+    mov %rax, 0x20000008(%rsp)
+    mov 0x20000008(%rsp), %rcx
+    mov 0x10000008(%rsp), %rdx
+    add $0x40000000, %rsp
+    ret
+    .size wide, .-wide
 """
 
 
@@ -46,9 +55,9 @@ class UnsetSlots(unittest.TestCase):
             subprocess.run(['clang++', '-std=c++20', '-O1', SOURCE, '-o', t + '/check'], check=True)
             subprocess.run(['clang', '-c', '-x', 'assembler', '-', '-o', t + '/x.o'], input=CODE, text=True, check=True)
             text = subprocess.run(['objdump', '-d', '--no-show-raw-insn', t + '/x.o'], capture_output=True, text=True, check=True).stdout
-            r = subprocess.run([t + '/check'], input=text, capture_output=True, text=True, check=True)
-        self.assertRegex(r.stdout, r'^wrong [0-9a-f]+: mov +0x8\(%rsp\),%rdx\n$')
-        self.assertIn('2 functions, ', r.stderr)
+            r = subprocess.run([t + '/check', '3'], input=text, capture_output=True, text=True, check=True)
+        self.assertRegex(r.stdout, r'^big wrong 3\nwrong [0-9a-f]+: mov +0x8\(%rsp\),%rdx\nwide [0-9a-f]+: mov +0x10000008\(%rsp\),%rdx\n$')
+        self.assertIn('3 functions, ', r.stderr)
 
 
 if __name__ == '__main__':

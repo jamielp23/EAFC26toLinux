@@ -1,5 +1,6 @@
 // Finds machine code that reads a place on the stack to which no instruction before it can have written: a fault of the compiler, seen in very
-// big functions. Reads `objdump -d --no-show-raw-insn` output from standard input; prints a line for each function with such reads.
+// big functions. Reads `objdump -d --no-show-raw-insn` output from standard input; prints a line for each such read, and with a number as its
+// argument also `big <function> <jumps>` for each function with that many jumps or more.
 #include <algorithm>
 #include <climits>
 #include <cstdint>
@@ -32,11 +33,13 @@ int size_of(const char *op, const char *args) {
     return 8;
 }
 
+long g_big = LONG_MAX;
 void finish(Function &f, unsigned long &functions, unsigned long &bad) {
     auto &v = f.insns;
     const size_t n = v.size();
     if (!n) return;
     functions++;
+    if (const long jumps = std::count_if(v.begin(), v.end(), [](const Insn &x) { return x.op; }); jumps >= g_big) std::printf("big %s %ld\n", f.name.c_str(), jumps);
     std::unordered_map<unsigned long, int> index;
     for (size_t i = 0; i < n; i++) index[v[i].at] = int(i);
     std::vector<int> tables, blocks;
@@ -71,19 +74,26 @@ void finish(Function &f, unsigned long &functions, unsigned long &bad) {
         for (size_t i = 1; i < n; i++)
             if (depth[i] == INT32_MIN && leads[i] && f.text[i].rfind("nop", 0) && f.text[i].rfind("cs ", 0) && f.text[i].rfind("data16", 0) && f.text[i].rfind("xchg", 0) && f.text[i].rfind("int3", 0))
                 depth[i] = table_depth, by_table[i] = 1, todo.push_back(int(i)), flow();
-    // What may have been written before each block: the union over all ways to it. Kept as bits, one for each 4 bytes below the entry's rsp.
+    // What may have been written before each block: the union over all ways to it. Kept as bits, one for each 4 bytes below the entry's rsp. A
+    // function can have a very big stack: so many bytes of it at a time, or the bits of all its blocks would not fit into memory.
     int deepest = 0;
     for (size_t i = 0; i < n; i++) if (depth[i] != INT32_MIN) deepest = std::max(deepest, depth[i] + std::max(0, v[i].push));
-    const size_t words = size_t(deepest / 4 + 63) / 64 + 1;
+    constexpr int kPart = 8192;
+    constexpr size_t words = kPart / 4 / 64;
+    std::vector<char> parts(size_t(deepest / kPart) + 1, 0);  // (those that something reads)
+    for (size_t i = 0; i < n; i++) if (depth[i] != INT32_MIN && v[i].n) for (int at : {depth[i] - v[i].lo - v[i].n, depth[i] - v[i].lo - 1}) if (at >= 0 && at < deepest) parts[at / kPart] = 1;
     std::vector<int> block(n, -1), first;
     for (size_t i = 0; i < n; i++) if (leads[i]) block[i] = int(first.size()), first.push_back(int(i));
+    for (int from = 0; from < deepest; from += kPart) {
+    if (!parts[from / kPart]) continue;
+    const int until = std::min(from + kPart, deepest);
     std::vector<uint64_t> in(first.size() * words, 0);
     std::vector<char> queued(first.size(), 0), reached(first.size(), 0);
     std::vector<uint64_t> table_in(words, 0), now(words);
     std::vector<int> queue{0};
     queued[0] = reached[0] = 1;
     const auto set = [&](std::vector<uint64_t> &bits, int d, int lo, int size) {
-        for (int b = d - lo - size; b < d - lo; b += 4) if (b >= 0 && b < deepest) bits[size_t(b / 4) / 64] |= 1ull << (b / 4 % 64);
+        for (int b = d - lo - size; b < d - lo; b += 4) if (b >= from && b < until) bits[size_t((b - from) / 4) / 64] |= 1ull << ((b - from) / 4 % 64);
     };
     const auto give = [&](int b) {
         bool more = !reached[b];
@@ -98,7 +108,7 @@ void finish(Function &f, unsigned long &functions, unsigned long &bad) {
             if (depth[i] == INT32_MIN) return;
             if (report && x.n && x.lo >= 0) {
                 bool any = false, inside = false;
-                for (int at = depth[i] - x.lo - x.n; at < depth[i] - x.lo; at += 4) if (at >= 0 && at < deepest) inside = true, any |= now[size_t(at / 4) / 64] >> (at / 4 % 64) & 1;
+                for (int at = depth[i] - x.lo - x.n; at < depth[i] - x.lo; at += 4) if (at >= from && at < until) inside = true, any |= now[size_t((at - from) / 4) / 64] >> ((at - from) / 4 % 64) & 1;
                 if (inside && !any && depth[i] > 0) std::printf("%s %lx: %s\n", f.name.c_str(), x.at, f.text[i].c_str()), bad++;
             }
             if (x.push > 0) set(now, depth[i] + x.push, 0, x.push == 8 ? 8 : 0);
@@ -108,7 +118,7 @@ void finish(Function &f, unsigned long &functions, unsigned long &bad) {
                 if (x.table) {
                     bool more = false;
                     for (size_t w = 0; w < words; w++) if (now[w] & ~table_in[w]) table_in[w] |= now[w], more = true;
-                    if (more || true) for (size_t k = 0; k < first.size(); k++) if (by_table[first[k]]) { const auto keep = now; now = table_in; give(int(k)); now = keep; }
+                    if (more) for (size_t k = 0; k < first.size(); k++) if (by_table[first[k]]) { const auto keep = now; now = table_in; give(int(k)); now = keep; }
                 }
             }
             if (!x.falls) return;
@@ -122,10 +132,12 @@ void finish(Function &f, unsigned long &functions, unsigned long &bad) {
         walk(b, false);
     }
     for (size_t b = 0; b < first.size(); b++) if (reached[b]) walk(int(b), true);
+    }
 }
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc > 1) g_big = std::atol(argv[1]);
     char *line = nullptr;
     size_t room = 0;
     Function f;
@@ -156,7 +168,7 @@ int main() {
         } else if (o.substr(0, 3) == "ret" || o == "ud2") x.op = 1, x.falls = false;
         else if (o == "push") x.push = 8;
         else if (o == "pop") x.push = -8;
-        else if ((o == "sub" || o == "add") && args[0] == '$' && a.size() > 5 && a.substr(a.rfind(',') + 1).substr(0, 4) == "%rsp") x.push = int(std::strtol(args + 1, nullptr, 0)) * (o == "sub" ? 1 : -1);
+        else if ((o == "sub" || o == "add") && args[0] == '$' && a.size() > 5 && a.substr(a.rfind(',') + 1).substr(0, 4) == "%rsp") x.push = int(std::strtoull(args + 1, nullptr, 0)) * (o == "sub" ? 1 : -1);
         if (const char *m = std::strstr(args, "(%rsp"); m && o != "call") {
             const char *b = m;
             while (b > args && b[-1] != ',' && b[-1] != ' ' && b[-1] != '*') b--;
