@@ -7,7 +7,8 @@ Built on LASRecomp's lifter and function emitter (reference/LASRecomp/tools, MIT
   - files are made in parts by several processes, so memory use grows with the input, not with the output;
   - jump tables are read from the code that uses them (jump_tables.py), so that most need no jump-to-anywhere fallback;
   - exclusive pairs (LDXP / STXP) are translated, and returns written as `br x30` are recognised;
-  - a call of setjmp also marks the place in the translated program, so that longjmp can go back there;
+  - a call of setjmp also marks the place in the translated program, so that longjmp can go back there,
+    and such a function keeps its host frame until it returns;
   - nothing of LASRecomp's game (patches, hooks, randomizer) takes part.
 
 Usage: generate.py <out folder> name=file [name=file ...] [--jobs N] [--base 0x7000000000]
@@ -35,7 +36,7 @@ from nso_image import open_module  # noqa: E402
 
 gen.RANDO_CODE, gen.HOOKS, gen.PATCHES = {}, {}, {}
 BASE, ALIGN = 0x7000000000, 0x200000
-VERSION = '2'  # raised when the output changes for the same input: tests/game/start_game.py then translates again
+VERSION = '3'  # raised when the output changes for the same input: tests/game/start_game.py then translates again
 SETJMP = {'setjmp', '_setjmp', 'sigsetjmp', '__sigsetjmp'}
 FILE_TEXT, FILE_FUNCTIONS = 0xC000, 1500  # guest code and functions per C file, at most (one big function may exceed it)
 
@@ -229,6 +230,11 @@ class Module(gen.Module):
             # The second return, by longjmp, comes out of the host's _setjmp here, with the guest's registers already as they were.
             lines = [re.sub(r'(f_[0-9a-f]+)\(c\);', lambda m: f'if (!_setjmp(*(jmp_buf *)rt_setjmp(c))) {m.group()}' if m.group(1) in self.setjmp else m.group(), x)
                      if 'c->x[30] = ' in x else x for x in lines]
+            # The host's frame must then live as long as the guest's. A tail call into the next piece of the guest's function would give
+            # it up: longjmp would come back to whatever is there by then, and the host's registers would be lost.
+            self.stats['setjmp_pieces'] += sum('musttail' in x for x in lines)
+            lines = [x.replace('__attribute__((musttail)) return rt_dispatch(c);', '{ rt_dispatch(c); return; }') for x in lines]
+            lines = [re.sub(r'__attribute__\(\(musttail\)\) return (f_[0-9a-f]+)\(c\);', r'{ \1(c); return; }', x) for x in lines]
             self.stats['setjmp'] += sum('_setjmp(' in x for x in lines)
         return lines, self._refs
 

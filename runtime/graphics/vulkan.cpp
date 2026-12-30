@@ -4,6 +4,7 @@
 // (reference/LASRecomp/runtime/nvn/vulkan, MIT); the code is new and knows no particular game.
 #include "vulkan.hpp"
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -12,10 +13,13 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "../core/core.hpp"
@@ -637,24 +641,25 @@ VkDescriptorSet stage_set() {
 // ---- shaders
 struct Code { uint64_t hash = 0; std::vector<uint8_t> words; };
 struct Program { Code code[6]; };  // what NvnProgram::backend points to
-struct Shader { ShaderInfo *info = nullptr; VkShaderModule module = {}; std::string name; bool reaches = false, writes = false; };  // memory by address
+struct Shader { ShaderInfo *info = nullptr; VkShaderModule module = {}; uint64_t text = 0;  /* its GLSL's hash, which names its files */ std::string name; bool reaches = false, writes = false; };  // memory by address
 std::map<std::string, Shader> g_shaders;
 unsigned g_compiled, g_from_disk, g_failed;
 
-std::vector<uint32_t> spirv(const std::string &glsl, const char *stage) {
-    uint64_t h = 0xcbf29ce484222325;
-    for (const char c : glsl) h = (h ^ uint8_t(c)) * 0x100000001b3;
-    const std::string base = g_options.folder + "/" + hex(h), out = base + "." + stage + ".spv", in = base + "." + stage;
+bool read_spirv(const std::string &path, std::vector<uint32_t> &words) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    uint32_t w;
+    words.clear();
+    while (std::fread(&w, 4, 1, f) == 1) words.push_back(w);
+    std::fclose(f);
+    return words.size() > 5 && words[0] == 0x07230203;
+}
+std::string spirv_file(uint64_t text, const char *stage) { return g_options.folder + "/" + hex(text) + "." + stage + ".spv"; }
+
+std::vector<uint32_t> spirv(const std::string &glsl, uint64_t text, const char *stage) {
+    const std::string base = g_options.folder + "/" + hex(text), out = spirv_file(text, stage), in = base + "." + stage;
     std::vector<uint32_t> words;
-    const auto read = [&] {
-        FILE *f = std::fopen(out.c_str(), "rb");
-        if (!f) return false;
-        uint32_t w;
-        words.clear();
-        while (std::fread(&w, 4, 1, f) == 1) words.push_back(w);
-        std::fclose(f);
-        return words.size() > 5 && words[0] == 0x07230203;
-    };
+    const auto read = [&] { return read_spirv(out, words); };
     if (read()) { g_from_disk++; return words; }
     const Timed timed(g_compiling, &out);
     if (FILE *f = std::fopen(in.c_str(), "wb")) std::fwrite(glsl.data(), 1, glsl.size(), f), std::fclose(f);
@@ -682,7 +687,9 @@ Shader *shader(const Code &code, int stage, ShaderKey key) {
     }
     if (!s.info || !s.info->msl) { g_failed++; return nullptr; }
     s.reaches = std::strstr(s.info->msl, "uniform XRanges"), s.writes = s.reaches && !std::strstr(s.info->msl, "readonly buffer XWord");
-    const std::vector<uint32_t> words = spirv(s.info->msl, names[stage]);
+    s.text = 0xcbf29ce484222325;
+    for (const char *c = s.info->msl; *c; c++) s.text = (s.text ^ uint8_t(*c)) * 0x100000001b3;
+    const std::vector<uint32_t> words = spirv(s.info->msl, s.text, names[stage]);
     if (words.empty()) { g_failed++; note("a shader that glslangValidator refuses: " + s.name); return nullptr; }
     const VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, words.size() * 4, words.data()};
     if (vkCreateShaderModule(g_device, &i, nullptr, &s.module) != VK_SUCCESS) s.module = {}, g_failed++;
@@ -1075,8 +1082,8 @@ void look(std::vector<std::shared_ptr<Seen>> &seen, const std::string &how, cons
 }
 
 // ---- pipelines
-struct Key {  // no padding: compared as bytes
-    VkShaderModule vertex, fragment;
+struct Key {  // no padding: compared as bytes, and kept in a file. A computation has its shader in `vertex` and its group's size in `offset`.
+    uint64_t vertex, fragment;  // the hashes of their GLSL
     VkFormat colour[8], depth, stencil;
     VkFormat attribute[32];
     uint32_t offset[32], stream[32], attributes, count;
@@ -1085,16 +1092,27 @@ struct Key {  // no padding: compared as bytes
     uint8_t blend[8][8];
     uint32_t topology, lines;
 };
+constexpr uint32_t kComputation = 0xC0C0;  // in Key::topology
+static_assert(std::has_unique_object_representations_v<Key>);
 std::map<std::string, VkPipeline> g_pipelines;
 VkPipelineCache g_cache;
 
-VkPipeline pipeline(const Key &k) {
-    const auto [it, first] = g_pipelines.try_emplace(std::string(reinterpret_cast<const char *>(&k), sizeof k));
-    if (!first) return it->second;
+VkPipeline build_computation(const Key &k, VkShaderModule module) {
+    constexpr VkSpecializationMapEntry e[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
+    const VkSpecializationInfo si{3, e, 12, k.offset};
+    const VkComputePipelineCreateInfo i{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, nullptr, 0,
+                                        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", &si}, g_layout, {}, 0};
+    VkPipeline p = {};
+    return vkCreateComputePipelines(g_device, g_cache, 1, &i, nullptr, &p) == VK_SUCCESS ? p : VkPipeline{};
+}
+
+// Several threads at once may be in here.
+VkPipeline build(const Key &k, VkShaderModule vertex, VkShaderModule fragment) {
+    if (k.topology == kComputation) return build_computation(k, vertex);
     VkPipelineShaderStageCreateInfo stages[2] = {};
     for (int i = 0; i < 2; i++)
         stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT,
-        stages[i].module = i ? k.fragment : k.vertex, stages[i].pName = "main";
+        stages[i].module = i ? fragment : vertex, stages[i].pName = "main";
     std::vector<VkVertexInputAttributeDescription> attributes;
     std::vector<VkVertexInputBindingDescription> bindings;
     std::vector<VkVertexInputBindingDivisorDescriptionEXT> divisors;
@@ -1131,10 +1149,98 @@ VkPipeline pipeline(const Key &k) {
     const VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, uint32_t(std::size(dynamic)), dynamic};
     const VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr, 0, k.count, k.colour, k.depth, k.stencil};
     VkGraphicsPipelineCreateInfo i{};
-    i.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, i.pNext = &ri, i.stageCount = k.fragment ? 2 : 1, i.pStages = stages, i.pVertexInputState = &vi, i.pInputAssemblyState = &ia;
+    i.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, i.pNext = &ri, i.stageCount = fragment ? 2 : 1, i.pStages = stages, i.pVertexInputState = &vi, i.pInputAssemblyState = &ia;
     i.pViewportState = &vp, i.pRasterizationState = &rs, i.pMultisampleState = &ms, i.pDepthStencilState = &ds, i.pColorBlendState = &cb, i.pDynamicState = &dy, i.layout = g_layout;
+    VkPipeline p = {};
+    return vkCreateGraphicsPipelines(g_device, g_cache, 1, &i, nullptr, &p) == VK_SUCCESS ? p : VkPipeline{};
+}
+
+// A driver can need seconds for one pipeline, and the picture stands still meanwhile. So what a run needed is written down, and the next one
+// builds it on other processors from the start on. The file belongs to one version of the translator: another one makes other shaders.
+#ifndef NX_TRANSLATOR
+#define NX_TRANSLATOR "0"
+#endif
+struct Ahead {
+    enum What { kWaiting, kBuilding, kReady };
+    struct Item { What what = kWaiting; VkPipeline pipeline = {}; };
+    std::mutex lock;
+    std::condition_variable done;
+    std::map<std::string, Item> items;
+    std::deque<const std::string *> waiting;
+    FILE *file = nullptr;
+    unsigned threads = 0, built = 0, used = 0;
+    uint64_t begin = 0;
+} g_ahead;
+
+VkShaderModule module_from_disk(uint64_t text, const char *stage) {
+    std::vector<uint32_t> words;
+    VkShaderModule m = {};
+    if (!read_spirv(spirv_file(text, stage), words)) return m;
+    const VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, words.size() * 4, words.data()};
+    return vkCreateShaderModule(g_device, &i, nullptr, &m) == VK_SUCCESS ? m : VkShaderModule{};
+}
+
+void build_ahead() {
+    setpriority(PRIO_PROCESS, id_t(gettid()), 10);  // (the game comes first)
+    Ahead &a = g_ahead;
+    std::unique_lock l(a.lock);
+    while (!a.waiting.empty()) {
+        const std::string &id = *a.waiting.front();
+        a.waiting.pop_front();
+        Ahead::Item &item = a.items[id];
+        if (item.what != Ahead::kWaiting) continue;  // (the game was faster)
+        item.what = Ahead::kBuilding;
+        l.unlock();
+        Key k;
+        std::memcpy(&k, id.data(), sizeof k);
+        const bool computes = k.topology == kComputation;
+        const VkShaderModule v = module_from_disk(k.vertex, computes ? "comp" : "vert"), f = k.fragment ? module_from_disk(k.fragment, "frag") : VkShaderModule{};
+        const VkPipeline p = v && (f || !k.fragment) ? build(k, v, f) : VkPipeline{};
+        if (v) vkDestroyShaderModule(g_device, v, nullptr);
+        if (f) vkDestroyShaderModule(g_device, f, nullptr);
+        l.lock();
+        item.pipeline = p, item.what = p ? Ahead::kReady : Ahead::kWaiting, a.built += p != VkPipeline{};  // (without its shaders: whoever needs it builds it)
+        a.done.notify_all();
+    }
+    if (!--a.threads) LOG("[vulkan] %u pipelines of earlier starts were built ahead, in %.1f s\n", a.built, double(plat_now_ns() - a.begin) / 1e9);
+}
+
+void start_ahead() {
+    Ahead &a = g_ahead;
+    const std::string path = g_options.folder + "/pipelines-" NX_TRANSLATOR;
+    std::lock_guard l(a.lock);
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        std::string id(sizeof(Key), 0);
+        while (std::fread(id.data(), 1, sizeof(Key), f) == sizeof(Key))
+            if (const auto [it, first] = a.items.try_emplace(id); first) a.waiting.push_back(&it->first);
+        std::fclose(f);
+    }
+    a.file = std::fopen(path.c_str(), "ab");
+    a.begin = plat_now_ns();
+    a.threads = unsigned(std::min<size_t>(a.waiting.size(), std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u)));
+    for (unsigned i = 0; i < a.threads; i++) std::thread(build_ahead).detach();
+}
+
+VkPipeline pipeline(const Key &k, VkShaderModule vertex, VkShaderModule fragment) {
+    const auto [it, first] = g_pipelines.try_emplace(std::string(reinterpret_cast<const char *>(&k), sizeof k));
+    if (!first) return it->second;
+    Ahead &a = g_ahead;
+    std::unique_lock l(a.lock);
+    const auto [at, unknown] = a.items.try_emplace(it->first);
+    Ahead::Item &item = at->second;
+    if (unknown && a.file) std::fwrite(&k, 1, sizeof k, a.file), std::fflush(a.file);
+    if (item.what == Ahead::kReady) { a.used++; return it->second = item.pipeline; }
     const Timed timed(g_building, &g_last_shader);
-    if (vkCreateGraphicsPipelines(g_device, g_cache, 1, &i, nullptr, &it->second) != VK_SUCCESS) it->second = {}, note("a pipeline that the card refuses");
+    if (item.what == Ahead::kBuilding) {
+        a.done.wait(l, [&] { return item.what != Ahead::kBuilding; });
+        if (item.what == Ahead::kReady) { a.used++; return it->second = item.pipeline; }
+    }
+    item.what = Ahead::kBuilding;
+    l.unlock();
+    it->second = build(k, vertex, fragment);
+    l.lock();
+    item.pipeline = it->second, item.what = Ahead::kReady;
+    if (!it->second) note("a pipeline that the card refuses");
     return it->second;
 }
 
@@ -1163,7 +1269,7 @@ void draw(const Draw &d) {
     if (f) prepare(bf, *f, 1, nullptr);
 
     Key k{};
-    k.vertex = v->module, k.fragment = f ? f->module : VkShaderModule{};
+    k.vertex = v->text, k.fragment = f ? f->text : 0;
     Span streams[17];
     uint32_t used = 0;
     for (uint32_t i = 0; i < 32; i++) {
@@ -1233,7 +1339,7 @@ void draw(const Draw &d) {
     }
     if (st.colour[1] && st.colour[1] != 3 && st.colour[1] != 0xC) note("logic operation " + std::to_string(st.colour[1]));
     if (st.colour[2] && st.colour[2] != 8) note("alpha test " + std::to_string(st.colour[2]));
-    const VkPipeline pipe = pipeline(k);
+    const VkPipeline pipe = pipeline(k, v->module, f ? f->module : VkShaderModule{});
     if (!pipe) return;
     vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     bind(bv, *v, 0, VK_PIPELINE_BIND_POINT_GRAPHICS);
@@ -1289,24 +1395,17 @@ void dispatch(uint32_t x, uint32_t y, uint32_t z) {
     uint32_t local[3];
     std::memcpy(local, st.program->stages[5].control + 0x748, 12);
     for (uint32_t &n : local) if (!n || n > 1024) note("a group size of " + std::to_string(n)), n = 1;
-    static std::map<std::string, VkPipeline> known;
-    const std::string id(reinterpret_cast<const char *>(local), 12);
-    const auto [it, first] = known.try_emplace(id + s->name);
-    if (first) {
-        constexpr VkSpecializationMapEntry e[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
-        const VkSpecializationInfo si{3, e, 12, local};
-        const VkComputePipelineCreateInfo i{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, nullptr, 0,
-                                            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, s->module, "main", &si}, g_layout, {}, 0};
-        const Timed timed(g_building, &s->name);
-        if (vkCreateComputePipelines(g_device, g_cache, 1, &i, nullptr, &it->second) != VK_SUCCESS) it->second = {}, note("a compute pipeline that the card refuses");
-    }
-    if (!it->second) return;
     g_last_shader = s->name;
+    Key k{};
+    k.vertex = s->text, k.topology = kComputation;
+    std::memcpy(k.offset, local, 12);
+    const VkPipeline p = pipeline(k, s->module, {});
+    if (!p) return;
     static Bound b;
     const uint32_t groups[3] = {x, y, z};
     prepare(b, *s, 5, groups);
     barrier();
-    vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, it->second);
+    vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     bind(b, *s, 0, VK_PIPELINE_BIND_POINT_COMPUTE);
     vkCmdBindDescriptorSets(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_layout, 3, 1, &g_pools, 0, nullptr);
     vkCmdDispatch(g_cb, x, y, z);
@@ -1617,6 +1716,7 @@ bool start() {
     if (std::system("glslangValidator --version > /dev/null 2>&1")) { LOG("[vulkan] glslangValidator is not installed, which the shaders need: nothing is drawn\n"); g_on = false; return false; }
     mkdir(g_options.folder.c_str(), 0755);
     LOG("[vulkan] draws with %s; the program's memory is %s\n", g_about.deviceName, g_import ? "used in place" : "copied for each use");
+    start_ahead();
     reset_state();
     return true;
 }
@@ -1911,6 +2011,7 @@ void vulkan_report() {
     if (!l) { LOG("[vulkan] busy: no figures\n"); return; }
     LOG("[vulkan] %llu draws, %llu computations, %llu passes, %llu submissions; %zu pipelines, %u shaders compiled, %u from disk, %u failed\n", (unsigned long long)g_draws, (unsigned long long)g_dispatches,
         (unsigned long long)g_passes, (unsigned long long)g_submits, g_pipelines.size(), g_compiled, g_from_disk, g_failed);
+    LOG("[vulkan] %u of the pipelines were built ahead from what earlier starts needed\n", g_ahead.used);
     LOG("[vulkan] %llu images (%llu MB), %llu read from memory (%llu MB); %zu pools in place\n", (unsigned long long)g_images,
         (unsigned long long)g_image_bytes >> 20, (unsigned long long)g_uploads, (unsigned long long)g_upload_bytes >> 20, g_guest.size());
     LOG("[vulkan] %.1f s in lists. Of these:\n", double(g_run_ns) / 1e9);

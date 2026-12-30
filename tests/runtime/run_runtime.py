@@ -214,7 +214,8 @@ def main():
         r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn, '--look=165,186+1700,900'], 0,
                 r'\[pixel\] 165,186 in 64x32 format 0x25: \w{8} -> ff0000ff, shader \w+\.frag, blend off .*, channels f\n', r'\[pixel\] 165,186 in 64x32 .* blend on 6 2 1 2 1 1, channels f\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 1 computations', 'ExitProcess', r'fourth byte of textures by format; 25: ',
                 r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000', r'through an address in memory: ' + ('1611526157' if way == 'checked' else '0') + '\n',
-                r'counted through an address in memory: ' + ('172' if way == 'checked' else '100') + '\n', r'\[vulkan\] \d+\.\d s for building pipelines, [1-9]\d* times')
+                r'counted through an address in memory: ' + ('172' if way == 'checked' else '100') + '\n', r'\[vulkan\] \d+\.\d s for building pipelines, [1-9]\d* times',
+                *([r'\[vulkan\] [1-9]\d* pipelines of earlier starts were built ahead, in \d', r'[1-9]\d* of the pipelines were built ahead'] if way == 'copied' else []))
         name = os.path.join(drawn, 'frame-000001.ppm')
         if not r or not os.path.exists(name):
             bad += 1

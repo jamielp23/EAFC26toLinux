@@ -295,6 +295,21 @@ def votes():
     return s
 
 
+def small_array(at):
+    """A fragment shader that declares 256 bytes of local memory and reads and writes them at calculated places: the array must come out bigger (see
+    tests/support/runtime_build.py). Returns what is wrong."""
+    s = Shader()
+    s.let(0, 4), s.let(1, 7)
+    s.op(0xEF54, (0, 1), (8, 0), (20, 8)), s.op(0xEF44, (0, 2), (8, 0), (20, 4))  # STL, LDL
+    with open(at('array.words'), 'wb') as f:
+        f.write(bytes(0x34) + struct.pack('<I', 0x100) + bytes(0x48) + s.code())
+    subprocess.run([at('shader_host'), 'translate', at('array.words'), at('array.frag')], check=True)
+    subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.3', at('array.frag'), '-o', at('array.spv')], check=True, stdout=subprocess.DEVNULL)
+    with open(at('array.frag')) as f:
+        text = f.read()
+    return [] if 'uint lmem[128];' in text and 'lmem[(' in text else ['a small local array']
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--build')
@@ -328,7 +343,9 @@ def main():
                  if abs(int(g, 16) - w) > n.startswith('SULD.P[')]  # (from 8 bits to a float: the last bit is the driver's)
         print('\n'.join('FAILED: ' + b for b in wrong) or f'ok: {len(s.want)} results of {len(s.words)} shader instructions, on {device}')
         bad += wrong
-    sys.exit(bool(bad))
+    wrong = small_array(at)
+    print('\n'.join('FAILED: ' + b for b in wrong) or 'ok: a small local array is made bigger')
+    sys.exit(bool(bad + wrong))
 
 
 if __name__ == '__main__':

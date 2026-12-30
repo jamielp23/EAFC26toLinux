@@ -1,5 +1,5 @@
 // Host side of run_shaders.py.
-//   shader_host translate <words> <out.comp>     a compute shader's instructions -> GLSL, through the runtime's translator
+//   shader_host translate <words> <out.comp or .frag>     a shader's instructions (a fragment shader's with its header) -> GLSL, through the runtime's translator
 //   shader_host run <shader.spv> <constants> [invocations in the group]     runs it once on the first Vulkan device, with the pools below, and prints the output image.
 //                                                constants: 256 bytes for c2, then 256 for c3
 // Pools: textures 0 (2D, 8x8, two levels), 1 (2D array, 4x4x3), 2 (depth, 4x4), 3 (whole numbers, 4x4); images 5 (RGBA8), 6 (16-bit whole
@@ -245,7 +245,7 @@ int main(int argc, char **argv) {
     ShaderKey key = {};
     key.glsl = 1;
     maxwell_const_data = nullptr;
-    ShaderInfo *s = maxwell_translate(reinterpret_cast<uint8_t *>(code.data()), size, STAGE_COMPUTE, &key);
+    ShaderInfo *s = maxwell_translate(reinterpret_cast<uint8_t *>(code.data()), size, std::string_view(argv[3]).ends_with(".frag") ? STAGE_FRAGMENT : STAGE_COMPUTE, &key);
     if (!s->msl) return std::fprintf(stderr, "not translated: %s\n", s->error), 1;
     std::ofstream(argv[3]) << s->msl;
 }

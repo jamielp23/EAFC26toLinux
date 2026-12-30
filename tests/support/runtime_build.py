@@ -2,6 +2,7 @@
 tests/game/start_game.py, so that neither needs CMake."""
 import os
 import subprocess
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -75,6 +76,9 @@ CORRECTIONS = {'kernel.c': [(
     'nvn/maxwell/translate.c': [
         # Branches as nested ifs and loops, as LASRecomp has it on AMD: compilers take many times longer over one big switch in a loop
         ('bool maxwell_glsl_structured;', 'bool maxwell_glsl_structured = true;'),
+        # AMD's driver turns an array of up to 64 words that is read at a calculated place into a chain of conditions for each access, and
+        # then needs time that grows with the square of their number: 600 accesses took 10 s, with 128 words 0.1 s
+        ('        if (declared > need) need = declared;', '        if (declared > need) need = declared;\n        if (need < 512) need = 512;'),
         ('    bool fail;\n    bool branchy;', '    uint32_t x_float, x_whole, x_image, x_raw, x_atomic;  // by kind of view: descriptor arrays in use\n'
          '    bool x_sampler, x_compare, x_shared, x_vote, x_memory, x_memory_store;\n    bool fail;\n    bool branchy;'),
         ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_BOUND 17\n#define X_BOUND_MOST 32\n#define X_RANGES 19\n#define X_RANGES_MOST 1024\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
@@ -108,8 +112,10 @@ def build(folder):
     os.makedirs(folder, exist_ok=True)
     inc = [x for d in INCLUDE for x in ('-I', d)]
     jobs = []
+    with open(corrected('nvn/maxwell/translate.c', folder), 'rb') as f:  # (what the shaders look like: see start_ahead in graphics/vulkan.cpp)
+        translator = f'-DNX_TRANSLATOR="{zlib.crc32(f.read()):08x}"'
     for f in OWN:
-        jobs.append(['clang++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-c', os.path.join(ROOT, 'runtime', f)])
+        jobs.append(['clang++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', *([translator] if f == 'graphics/vulkan.cpp' else []), '-c', os.path.join(ROOT, 'runtime', f)])
     for f in THEIRS:  # (its system call entry gets another name: core/dispatch.cpp has ours in front of it)
         source = os.path.join(LAS, f)
         if f in CORRECTIONS:

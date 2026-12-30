@@ -929,7 +929,28 @@ static __attribute__((noinline)) int place_used_twice(void) {
     if (setjmp(p)) return -1;
     return again(p);
 }
+// setjmp in a function that then goes on in a piece with its own start, as compilers place code that is seldom needed: the piece keeps the
+// guest's frame, so the place stays good. What `deeper` holds in registers over all this must be as it was.
+extern int in_two_pieces(Place p, u64 rounds);
+__asm__(".text\n.globl in_two_pieces\n.type in_two_pieces, %function\nin_two_pieces:\n"
+        "stp x29, x30, [sp, #-32]!\nmov x29, sp\nstp x19, x20, [sp, #16]\nmov x19, x0\nmov x20, x1\nbl setjmp\nb second_piece\n.size in_two_pieces, .-in_two_pieces\n"
+        ".globl second_piece\n.type second_piece, %function\nsecond_piece:\n"
+        "cbnz w0, 1f\nmov x0, x19\nmov x1, x20\nbl from_the_piece\n1: ldp x19, x20, [sp, #16]\nldp x29, x30, [sp], #32\nret\n.size second_piece, .-second_piece\n");
+EXPORT __attribute__((noinline)) void from_the_piece(Place p, u64 rounds) { dive(p, rounds, rounds + 1); }
+static __attribute__((noinline)) u64 deeper(volatile u64 *a, u64 n) {
+    Place p;
+    u64 sum = 0;
+    for (u64 i = 0; i < n; i++) {
+        a[i & 7] += i * a[(i + 1) & 7];
+        const u64 got = in_two_pieces(p, i);
+        a[(i + 3) & 7] ^= sum + got;
+        sum += got * a[8 + (i & 1)];
+    }
+    return sum;
+}
 static void many_jumps(u64 seed) {
+    volatile u64 a[10] = {1, 2, 3, 4, 5, 6, 7, 8, 1, 1};
+    CHECK(deeper(a, 60) == 60 * 61 / 2);
     CHECK(place_used_twice() == 42);
     u64 want = 1;  // round 0: 0 becomes 1. Even rounds: what catch_inner gives, then 7. Odd ones: 1000 more, from inside.
     for (int now = 1; now < 40; now++) want += now & 1 ? now + 1 + 1000 : now + 1 + 7;

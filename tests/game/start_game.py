@@ -27,6 +27,7 @@ import names  # noqa: E402
 import pictures  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
+import slow_shaders  # noqa: E402
 
 # From the game's main.npdm, as reported by tools/analysis: title, system resource size, main thread's stack.
 PROCESS = ['--title=0x01004FF021942000', '--resource=0x600000', '--stack=0x100000']
@@ -147,11 +148,17 @@ def main():
         fault += names.busy(lines, out, names.images(out, paths))
     with open(os.path.join(out, 'modules.json')) as f:
         shaders += [card(), f'[start] {pictures.finish(seen)} pictures of frames kept']
-        shaders.append(f"[start] setjmp is marked in {sum(m['stats'].get('setjmp', 0) for m in json.load(f))} places")
+        stats = [m['stats'] for m in json.load(f)]
+        shaders.append(f"[start] setjmp is marked in {sum(m.get('setjmp', 0) for m in stats)} places; {sum(m.get('setjmp_pieces', 0) for m in stats)} jumps from there into another piece of the function")
     fault += [x[:900] for x in lines if x.startswith('[pixel]')][:1500]
     lines = [x for x in lines if not x.startswith('[pixel]')]
     kept = shortened(lines)
     report = os.path.join(out, 'start-report.txt')
+    before = []
+    if os.path.isfile(report):
+        with open(report, encoding='utf-8', errors='replace') as f:
+            before = f.read().splitlines()
+    fault += slow_shaders.summary(lines + before, out, run_game.say)
     with open(report, 'w', encoding='utf-8') as f:
         f.write('\n'.join([f'The program {ended}; {len(lines)} lines', *shaders, *fault, *(x[:600] for x in kept)]) + '\n')
     end = [x for x in lines if x.startswith(('[end]', '[fatal] '))]
