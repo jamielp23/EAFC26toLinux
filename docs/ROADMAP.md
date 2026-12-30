@@ -12,7 +12,7 @@ A milestone is complete only when its check has been run and passed. No dates: t
 | 3 | Native runtime | All modules load and relocate, no unresolved strong import on the start-up path; one named FC 26 function gives the emulator's result | Under way: all three modules load, link and run their start-up code on the owner's PC |
 | 4 | Graphics proof | 95% of the game's shaders translate and pass `spirv-val`; one shader pair draws a frame under RADV with a clean validation log | Under way, see below |
 | 5 | Start-up | Game's `nnMain` runs to its first `nvnQueuePresentTexture` | **Done** on the owner's PC: 5,264 frames at 29.5 a second in a start of 180 seconds (the twentieth), ended by the time limit. The twenty-first drew its loading screen |
-| 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | Under way. In the twenty-fourth start the game followed the controller through the screens of a first start, and in the twenty-fifth up to the choice of a club, see "Next step" |
+| 6 | Main menu | Reached and navigated with a controller, 10 minutes without a crash | Reached in the twenty-sixth start: 600 seconds without a crash at 30 frames a second, the last 500 or so of them in the main menu and its settings, moved through with timed buttons. Still to do for the full check: 10 minutes in the menu itself |
 | 7 | Match loading | A Kick-Off match loads offline to the first in-match frame | |
 | 8 | Gameplay | A full match against the AI finishes with the right score and clock; screenshots compared with the Switch at fixed points | |
 | 9 | Audio and presentation | Crowd, commentary, music and replays present through a full match | The sound service exists and keeps time; what it receives is not audible yet |
@@ -51,7 +51,7 @@ check. If it is ever reached, the program stops and names it.
 | 1. NVN's functions by name, its objects and command lists (LASRecomp's), the display, and a stand-in for the graphics card that runs the lists without drawing | `tests/runtime/run_runtime.py`: the test program goes through device, memory, shaders, a command list, events and a window | **Done** on the test program; the game gets as far as its first texture |
 | 2. The game's shaders counted, translated and validated | `start-report.txt` of the next start: 95% | **Done**: twenty-first start, 66 of 67 translated (vertex 10 of 10, fragment 16 of 17, compute 40 of 40) and all 66 pass `spirv-val`. The last one uses `VMNMX`, added since. Later screens will bring more shaders. `tests/graphics/run_shaders.py` runs the added instructions on Vulkan and compares results. Vertex, fragment and compute only: other stages count as not translated |
 | 3. Drawing with Vulkan (`runtime/graphics/vulkan.cpp`) | One of the game's shader pairs draws a frame under RADV with a clean validation log | Under way. Twenty-first start, on an RX 7800 XT (RADV): the game's loading screen is drawn, with its background, logo and moving symbol, at 29.3 frames a second for three minutes. Still to do: the same with the validation layer (`--draw=checked`). `tests/runtime/guest_drawing.c` clears, draws, computes and copies through NVN with shaders made from machine words, and compares pixels, without a complaint from the layer. The start showed two gaps, both closed since: copies of depth out of a texture with a stencil, and compute shaders that follow an address found in memory. Not handled, but counted in the report: several samples, geometry and tessellation shaders, targets with several layers, textures that share memory |
-| 4. A window | The game's frames appear in a window at the display's pace | |
+| 4. A window | The game's frames appear in a window at the display's pace | Works on the test program, with keyboard; not yet tried with the game |
 
 Assumed, because nothing public describes it: the driver version given to the game (53.400), and the order of the arguments of
 `nvnCommandBufferSignalEvent`. The report shows both. Taken from LASRecomp's older SDK, and
@@ -63,22 +63,18 @@ services come from `reference/LASRecomp/runtime`, compiled unchanged. Those answ
 
 ## Next step
 
-Milestone 6: go through the screens of a first start to the main menu, and draw them right.
+Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
 
-- Confirmed (twenty-fourth start, 180 seconds, RX 7800 XT): no crash. The game chose the console's player, wrote its save, and followed the
-  timed buttons: accessibility settings, opening video, title, user agreement, favourite country, favourite league. It stood there because no
-  more buttons came. 30 frames a second, but 23 to 25 between second 80 and 120.
-- Confirmed: until then the only things it had waited for were a controller, a place for a vibration device, and the console's window
-  that asks who is playing. It has all three.
-- Confirmed: one vertex shader was not translated (`LEA.HI` with a constant), and 336 draws were left out. It is translated now, with a test.
-- Confirmed (twenty-fifth start): the game went on through the choice of a league and a club, then crashed at 162 seconds, because its
-  thread for sound opened the console's Opus decoder (`hwopus`), which was missing. It is there now (`runtime/services/opus.cpp`, with
-  the host's libopus), and decodes test packets with several streams. The report says whether the game's packets come out as they were made.
-- Confirmed: the solid boxes behind logos came from texture format 0x9A, taken for one without a fourth channel. The textures
-  hold the outline of the logo there. Put right, with a test; not seen in the game yet.
-- Unknown: what comes after the choice of a club.
+- Confirmed (twenty-sixth start, 600 seconds, RX 7800 XT): the main menu, its settings and the controller settings. 30 frames a second throughout. The
+  logos and buttons are cut out rightly now. All sound packets were decoded, but the game's packets hold nothing to compare the result with.
+- Confirmed: one vertex shader was not translated (`TLD`, one texel by whole numbers) and 16,204 draws were left out. It is translated now, with a
+  test. Unknown: what those draws show.
+- Done, on the test program: a window with keyboard and controllers (`runtime/core/window.cpp`, `--window`), so that the way into a match does
+  not have to be found with timed buttons. `tests/runtime/window_check.py` opens it on a virtual display, compares what it shows and presses keys. Not
+  tried yet: a real screen, and a real controller.
+- Unknown: whether everything that a match needs is there: geometry and tessellation shaders, targets with several layers and samples are not.
 - Unknown: why the pages of the user agreement are slower.
 
-Next: start the game with `tests/game/start_game.py --press=...` ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
+Next: start the game with `tests/game/start_game.py --window` ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
 stays there, in `generated/`, which Git ignores; only `report.json` and
 `start-report.txt` are meant to be shared.

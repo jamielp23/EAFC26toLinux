@@ -1,5 +1,5 @@
 // The controller. The SDK reads controllers from memory that the console's `hid` service fills; this fills it, with one Pro Controller for the
-// first player. Layout: switchbrew's HID_Shared_Memory. For now its buttons are only pressed on request (--press), at given times.
+// first player. Layout: switchbrew's HID_Shared_Memory. Its buttons are pressed at given times (--press), and by hand in the window (--window).
 // Commands that need nothing of their own go on to LASRecomp's service (its hid_set.c, renamed when the runtime is built).
 #include <unistd.h>
 
@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "../core/window.hpp"
 #include "../graphics/graphics.hpp"
 #include "answer.hpp"
 
@@ -25,15 +26,17 @@ std::atomic<uint32_t> g_styles{0x1F};  // those that the game supports
 std::mutex g_lock;
 std::vector<std::pair<uint32_t, uint32_t>> g_events;  // (whose, handle): a controller came, went, or changed its style
 
+constexpr const char *kNames[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
 struct Press { double first, every; uint64_t buttons; std::string name; };
 std::vector<Press> g_presses;
 
 template <class T> void put(uint8_t *at, T v) { __atomic_store_n(reinterpret_cast<T *>(at), v, __ATOMIC_RELEASE); }
 
-void add_state(uint8_t *list, uint64_t number, uint64_t buttons, uint32_t attributes) {
+void add_state(uint8_t *list, uint64_t number, const nx::WindowInput &now, uint32_t attributes) {
     const uint64_t at = number % kEntries;
     uint8_t *e = list + kHeader + at * kEntry;
-    put<uint64_t>(e, number), put<uint64_t>(e + 8, number), put<uint64_t>(e + 16, buttons);  // (the sticks stay at rest)
+    put<uint64_t>(e, number), put<uint64_t>(e + 8, number), put<uint64_t>(e + 16, now.buttons);
+    for (int i = 0; i < 4; i++) put<int32_t>(e + 24 + 4 * i, now.stick[i]);
     put<uint32_t>(e + 40, attributes);
     put<uint64_t>(list + 8, kEntries), put<uint64_t>(list + 16, at), put<uint64_t>(list + 24, std::min(number, kEntries - 1));
 }
@@ -51,12 +54,29 @@ uint64_t pressed(double now) {
     return before = all;
 }
 
+// What is pressed by hand, for the report
+void by_hand(double now, uint64_t buttons) {
+    static uint64_t before;
+    static int lines;
+    if (const uint64_t down = buttons & ~before & 0xFFFF; down && lines++ < 400) {
+        std::string names;
+        for (int i = 0; i < 16; i++) if (down >> i & 1) names += std::string(" ") + kNames[i];
+        LOG("[pad] by hand at %.1f s:%s\n", now, names.c_str());
+    }
+    before = buttons;
+}
+
 void fill() {
     const uint64_t begin = plat_now_ns();
     for (uint64_t number = 1;; number++, usleep(5000)) {
         auto *pad = reinterpret_cast<uint8_t *>(g_hid_shmem->guest_addr + kPads);
         const bool here = g_styles & kProController;
-        const uint64_t buttons = here ? pressed(double(plat_now_ns() - begin) / 1e9) : 0;
+        nx::WindowInput now;
+        if (here) {
+            const double at = double(plat_now_ns() - begin) / 1e9;
+            now = nx::window_input();
+            by_hand(at, now.buttons), now.buttons |= pressed(at);
+        }
         if (number == 1) {
             put<uint32_t>(pad + 0x4, 0);  // both halves belong together
             put<uint32_t>(pad + 0x8, 0), put<uint32_t>(pad + 0xC, 0xFF2D2D2D), put<uint32_t>(pad + 0x10, 0xFFE6E6E6);  // its colours
@@ -64,9 +84,9 @@ void fill() {
             put<uint64_t>(pad + 0x4190, 7ull << 3);  // on a cable, charged
             for (int i = 0; i < 3; i++) put<uint32_t>(pad + 0x419C + 4 * i, 4);
         }
-        add_state(pad + kLists[0], number, buttons, here ? kConnected | kWired : 0);
-        add_state(pad + kLists[5], number, buttons, here ? kConnected | kWired : 0);
-        for (int i = 1; i < 5; i++) add_state(pad + kLists[i], number, 0, 0);
+        add_state(pad + kLists[0], number, now, here ? kConnected | kWired : 0);
+        add_state(pad + kLists[5], number, now, here ? kConnected | kWired : 0);
+        for (int i = 1; i < 5; i++) add_state(pad + kLists[i], number, {}, 0);
         put<uint32_t>(pad, here ? kProController : 0);  // (last: from here on it is there)
     }
 }
@@ -88,7 +108,6 @@ void tell() {
 
 // "30:A,45+10:PLUS": A after 30 seconds, + after 45 seconds and then every 10. Counted from the moment the game has a controller.
 bool nx::controller_presses(const char *text) {
-    static const char *const names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
     for (const char *p = text; *p;) {
         char *end;
         Press n{std::strtod(p, &end), 0, 0, {}};
@@ -98,7 +117,7 @@ bool nx::controller_presses(const char *text) {
         p = end + 1;
         n.name.assign(p, std::strcspn(p, ",")), p += n.name.size();
         for (int i = 0; i < 16; i++)
-            if (n.name == names[i]) n.buttons = 1ull << i;
+            if (n.name == kNames[i]) n.buttons = 1ull << i;
         if (!n.buttons) return false;
         g_presses.push_back(n);
         if (*p == ',') p++;

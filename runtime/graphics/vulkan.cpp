@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../core/core.hpp"
+#include "../core/window.hpp"
 #include "graphics.hpp"
 #include "vulkan_formats.hpp"
 extern "C" {
@@ -1390,6 +1391,59 @@ template <typename T, size_t N> void set_some(T (&to)[N], uint64_t first, uint64
     for (uint64_t i = 0; i < n && first + i < N; i++) std::memcpy(&to[first + i], static_cast<const uint8_t *>(from) + i * sizeof(T), sizeof(T));
 }
 
+// ---- the window: each picture is copied into it, as large as it fits. The pace is kept elsewhere (nvn.cpp).
+VkSurfaceKHR g_surface;
+struct Chain { VkSwapchainKHR own = {}; VkExtent2D size = {}; VkFormat format = {}; std::vector<VkImage> images; } g_chain;
+VkFence g_next;  // the next image of the chain is free
+uint64_t g_shown, g_not_shown;
+
+bool chain_for(VkFormat f) {
+    VkSurfaceCapabilitiesKHR c;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_card, g_surface, &c) != VK_SUCCESS) return false;
+    if (c.currentExtent.width == UINT32_MAX) c.currentExtent = {1280, 720};
+    if (!c.currentExtent.width || !c.currentExtent.height) return false;  // (minimised)
+    // Bytes are to arrive as they are: a picture in sRGB needs a window in sRGB, any other one without
+    const bool srgb = f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB;
+    uint32_t n = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g_card, g_surface, &n, nullptr);
+    std::vector<VkSurfaceFormatKHR> formats(n);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g_card, g_surface, &n, formats.data());
+    const VkFormat right[2] = {srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM, srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM};
+    const auto it = std::find_if(formats.begin(), formats.end(), [&](const VkSurfaceFormatKHR &s) { return s.format == right[0] || s.format == right[1]; });
+    if (it == formats.end()) { note("a window that does not take this kind of picture"); return false; }
+    if (g_chain.own && g_chain.format == it->format && g_chain.size.width == c.currentExtent.width && g_chain.size.height == c.currentExtent.height) return true;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g_card, g_surface, &n, nullptr);
+    std::vector<VkPresentModeKHR> modes(n);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g_card, g_surface, &n, modes.data());
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+    for (const VkPresentModeKHR m : modes) if (m == VK_PRESENT_MODE_MAILBOX_KHR || (m == VK_PRESENT_MODE_IMMEDIATE_KHR && mode != VK_PRESENT_MODE_MAILBOX_KHR)) mode = m;
+    VkSwapchainCreateInfoKHR i{};
+    i.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, i.surface = g_surface, i.minImageCount = std::max(c.minImageCount + 1, 3u);
+    if (c.maxImageCount) i.minImageCount = std::min(i.minImageCount, c.maxImageCount);
+    i.imageFormat = it->format, i.imageColorSpace = it->colorSpace, i.imageExtent = c.currentExtent, i.imageArrayLayers = 1, i.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    i.preTransform = c.currentTransform, i.presentMode = mode, i.clipped = VK_TRUE, i.oldSwapchain = g_chain.own;
+    i.compositeAlpha = c.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    vkDeviceWaitIdle(g_device);
+    Chain now;
+    const VkResult r = vkCreateSwapchainKHR(g_device, &i, nullptr, &now.own);
+    if (g_chain.own) vkDestroySwapchainKHR(g_device, g_chain.own, nullptr);
+    g_chain = {};
+    if (r != VK_SUCCESS) { note("a window that could not be drawn into"); return false; }
+    vkGetSwapchainImagesKHR(g_device, now.own, &n, nullptr);
+    now.images.resize(n), now.size = c.currentExtent, now.format = it->format;
+    vkGetSwapchainImagesKHR(g_device, now.own, &n, now.images.data());
+    g_chain = std::move(now);
+    LOG("[window] %u x %u, %u images, mode %d\n", g_chain.size.width, g_chain.size.height, n, int(mode));
+    return true;
+}
+void turn(VkImage image, VkImageLayout from, VkImageLayout to) {
+    const VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo d{};
+    d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(g_cb, &d);
+}
+
 VkBool32 VKAPI_PTR complaint(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT *d, void *) {
     static int shown;
     if (shown++ < 40) LOG("[vulkan] validation: %.600s\n", d->pMessage);
@@ -1402,7 +1456,10 @@ bool start() {
     const VkDebugUtilsMessengerCreateInfoEXT mi{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, nullptr, 0,
                                                 VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT, VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT, complaint, nullptr};
     const uint32_t check = g_options.validate;
-    const VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, check ? &mi : nullptr, 0, &app, check, &layer, check, &debug};
+    std::vector<const char *> parts;
+    if (g_options.window) parts = window_extensions();
+    if (check) parts.push_back(debug);
+    const VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, check ? &mi : nullptr, 0, &app, check, &layer, uint32_t(parts.size()), parts.data()};
     if (const VkResult r = vkCreateInstance(&ii, nullptr, &g_instance); r != VK_SUCCESS) { LOG("[vulkan] not available (%d): nothing is drawn\n", r); return false; }
     if (check)
         if (auto f = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(g_instance, "vkCreateDebugUtilsMessengerEXT"))) {
@@ -1439,6 +1496,7 @@ bool start() {
     if (!use(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)) { LOG("[vulkan] the driver lacks %s: nothing is drawn\n", VK_EXT_ROBUSTNESS_2_EXTENSION_NAME); return false; }
     g_import = g_options.import && use(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     g_border = use(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    if (g_options.window && use(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) g_surface = reinterpret_cast<VkSurfaceKHR>(window_surface(g_instance));
     const bool divisor = use(VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
 
     VkPhysicalDeviceRobustness2FeaturesEXT robust{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, nullptr, 0, 0, 0};
@@ -1471,6 +1529,8 @@ bool start() {
     uint32_t family = 0;
     while (family < n && (families[family].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) family++;
     if (family == n) { LOG("[vulkan] the card has no queue for graphics: nothing is drawn\n"); return false; }
+    if (VkBool32 shows = 0; g_surface && (vkGetPhysicalDeviceSurfaceSupportKHR(g_card, family, g_surface, &shows) != VK_SUCCESS || !shows)) g_surface = {};
+    if (g_options.window && !g_surface) LOG("[window] the card cannot draw into it: it stays empty\n");
     const float one = 1;
     const VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, family, 1, &one};
     const VkDeviceCreateInfo ci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f, 0, 1, &qi, 0, nullptr, uint32_t(want.size()), want.data(), nullptr};
@@ -1720,6 +1780,45 @@ bool vulkan_picture(NvnTexture *t, std::vector<uint8_t> &rgb) {
     return g_on && !rgb.empty();
 }
 
+void vulkan_show(NvnTexture *t) {
+    if (!t || t->target == 10 || !vulkan_on() || !g_surface) return;
+    std::lock_guard l(g_lock);
+    flush(), begin();
+    Image &m = *image_of(t);
+    if (!m.image || !picture_kind(m.format) || !chain_for(m.format)) { g_not_shown++, flush(); return; }
+    if (!g_next) {
+        const VkFenceCreateInfo f{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
+        VK(vkCreateFence(g_device, &f, nullptr, &g_next));
+    }
+    uint32_t i = 0;
+    const VkResult got = vkAcquireNextImageKHR(g_device, g_chain.own, 50000000, {}, g_next, &i);
+    if (got != VK_SUCCESS && got != VK_SUBOPTIMAL_KHR) {
+        if (got == VK_ERROR_OUT_OF_DATE_KHR) g_chain.size = {};  // (made anew for the next one)
+        g_not_shown++, flush();
+        return;
+    }
+    vkWaitForFences(g_device, 1, &g_next, VK_TRUE, 1000000000), vkResetFences(g_device, 1, &g_next);
+    const VkImage to = g_chain.images[i];
+    const auto [w, h] = g_chain.size;
+    const uint32_t wide = std::min<uint64_t>(w, uint64_t(h) * m.width / m.height), high = std::min<uint64_t>(h, uint64_t(w) * m.height / m.width);
+    const int32_t x = int32_t(w - wide) / 2, y = int32_t(h - high) / 2;
+    barrier();
+    turn(to, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkClearColorValue black{{0, 0, 0, 1}};
+    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(g_cb, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+    barrier();
+    const VkImageBlit b{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {int32_t(m.width), int32_t(m.height), 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x, y, 0}, {x + int32_t(wide), y + int32_t(high), 1}}};
+    vkCmdBlitImage(g_cb, m.image, kLayout, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    turn(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    flush();  // (waits for the card, so there is nothing left for the window to wait for)
+    if (!g_on) return;
+    const VkPresentInfoKHR p{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 0, nullptr, 1, &g_chain.own, &i, nullptr};
+    const VkResult r = vkQueuePresentKHR(g_queue, &p);
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) g_shown++;
+    else g_not_shown++, g_chain.size = {};
+}
+
 void vulkan_look_at(float x, float y) { g_looks.push_back({x, y}), g_looking = true; }  // (from the start to the first frame, too)
 void vulkan_look(bool on) {
     if (g_looks.empty() || on == g_looking) return;
@@ -1737,6 +1836,7 @@ void vulkan_report() {
         (unsigned long long)g_passes, (unsigned long long)g_submits, g_pipelines.size(), g_compiled, g_from_disk, g_failed);
     LOG("[vulkan] %llu images (%llu MB), %llu read from memory (%llu MB); %zu pools in place; %.1f s in lists, %.1f s of them waiting for the card\n", (unsigned long long)g_images,
         (unsigned long long)g_image_bytes >> 20, (unsigned long long)g_uploads, (unsigned long long)g_upload_bytes >> 20, g_guest.size(), double(g_run_ns) / 1e9, double(g_wait_ns) / 1e9);
+    if (g_options.window) LOG("[window] %llu pictures shown, %llu not\n", (unsigned long long)g_shown, (unsigned long long)g_not_shown);
     std::string s;
     for (const auto &[f, n] : g_fourth_kinds) s += "; " + hex(f) + ": " + std::to_string(n[0]) + " only 0, " + std::to_string(n[1]) + " only 255, " + std::to_string(n[2]) + " others";
     if (!s.empty()) LOG("[vulkan] fourth byte of textures by format%s\n", s.c_str());

@@ -3,7 +3,7 @@
 //
 // The lists run on a graphics card (vulkan.cpp). Without one, only what the processor can see of them happens (fences, events, counters,
 // copies between buffers). Either way the display's pace is kept, and every shader is translated to find out which ones can be.
-// There is no window yet: pictures of the frames shown go to a folder.
+// Pictures of the frames shown go to a folder, and with --window into a window.
 #pragma once
 #include <cstdint>
 #include <mutex>

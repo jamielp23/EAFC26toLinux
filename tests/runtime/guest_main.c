@@ -773,7 +773,7 @@ static void graphics(void) {
     for (int i = 0; i < 2; i++) {  // A shader that writes to an image whose number it puts together from two constants, and one with an instruction not handled
         u8 *at = pool_memory + 0x3400 + i * 0x200;
         *(u32 *)at = 0x12345679;
-        const u64 words[8] = {code[0], 0x4C98000800770000, 0x4C40000C00570000, i ? 0xDC38000000070401 : 0xEB200000FFF70401, code[0], code[2], code[3], 0};
+        const u64 words[8] = {code[0], 0x4C98000800770000, 0x4C40000C00570000, i ? 0xDC3C000000070401 : 0xEB200000FFF70401, code[0], code[2], code[3], 0};
         for (int k = 0; k < 8; k++) ((u64 *)(at + 0x100))[k] = words[k];
         const u64 data[2] = {(u64)at, (u64)control};
         CHECK(NVN(ProgramSetShaders, &program[2], 1, data) == 1);
@@ -862,6 +862,27 @@ static void graphics(void) {
 }
 #include "guest_drawing.c"
 
+// Shows the last picture until + is pressed, and says what else is pressed.
+static void show_until_plus(void) {
+    u64 o[2];
+    CHECK(!svc_connect(0, (u64)"sm:", 0, 0, 0, 0, o));
+    session = (u32)o[0];
+    const u32 hid = get_service("hid\0\0\0\0");
+    CHECK(!call(hid, 100, (u64[]){0x1F, 0}, 16, NONE) && !call(hid, 0, (u64[]){0}, 8, NONE) && !call(out_handle, 0, 0, 0, NONE));
+    const u64 lo = info(12), heap = info(4), heap_end = heap + info(5), size = 0x40000;
+    u64 at = lo, before = 0;
+    while (query(at).type || query(at).size < size || (at < heap_end && at + size > heap)) at = query(at).addr + query(at).size;
+    CHECK(!svc_map_shared(out_handle, at, size, 1, 0, 0, 0));
+    const volatile u8 *pad = (const volatile u8 *)at + 0x9A00;
+    for (int i = 0; i < 3000 && !(before & 1 << 10); i++) {
+        NVN(QueuePresentTexture, &draw_queue, shown_window, 0);
+        const u64 entry = 0x28 + 0x20 + PAD(u64, 0x28 + 0x10) % 17 * 0x30, now = PAD(u64, entry + 16);
+        if (now && now != before) print("pressed: ", now);
+        if (now >> 17 & 1 && now != before) print("stick up: ", PAD(u32, entry + 28));
+        before = now;
+    }
+}
+
 // setjmp and longjmp: out of deep recursion, again and again, with one place inside another, and with what registers held before
 typedef u64 Place[32];
 __attribute__((noinline)) void leave_place(Place p) { extern int setjmp(Place) __attribute__((returns_twice)); volatile u64 room[8]; room[0] = setjmp(p); checks++; }
@@ -930,8 +951,9 @@ EXPORT void nnMain(u64 test) {
     u64 o[2];
     CHECK(started == 107);  // the SDK's constructor before ours
     if (test == 6) use_tls(0);
-    if (test == 20) {
-        drawing();
+    if (test == 20 || test == 21) {  // 21: in a window; the same picture again and again, until + is pressed
+        in_window = test == 21, drawing();
+        if (in_window) show_until_plus();
         print("guest checks: ", checks);
         print("guest failures: ", failures);
         return;

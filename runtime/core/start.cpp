@@ -15,6 +15,7 @@
 #include "../graphics/vulkan.hpp"
 #include "../services/files.hpp"
 #include "core.hpp"
+#include "window.hpp"
 
 namespace nx {
 namespace {
@@ -125,6 +126,7 @@ int run(int argc, char **argv) {
             }
             continue;
         }
+        if (a == "--window") { draw.window = true; continue; }
         if (a == "--draw=no") { draw.draw = false; continue; }
         if (a == "--draw=software") { draw.software = true; continue; }  // also without a graphics card
         if (a == "--draw=checked") { draw.software = draw.validate = true; continue; }
@@ -137,6 +139,7 @@ int run(int argc, char **argv) {
         const Module &m = g_loader.load(t.name, contents(files[i]), t.base, t.build_id);
         if (m.size != t.size) throw LoadError(m.name + ": size differs from the generator's");
     }
+    if (std::string no; draw.window && !window_open(no)) throw LoadError("there is no window: " + no);
     vulkan_options(draw);
     if (pictures) graphics_pictures(pictures, every);
     const LinkReport report = g_loader.link(host_symbol);
@@ -166,6 +169,11 @@ int run(int argc, char **argv) {
         if (over) {
             rt_fatal_msg("the main thread returned\n");
             stop(0);
+        }
+        if (window_closed()) {
+            rt_fatal_msg("the window was closed\n");
+            watch_look();
+            stop(4);
         }
     }
     rt_fatal_msg("still running after %d seconds\n", seconds);

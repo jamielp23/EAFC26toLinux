@@ -2,7 +2,8 @@
 
 Run tests/game/run_game.py first: this uses what it compiled. Example:
     .venv/bin/python tests/game/start_game.py ../game
-It builds the runtime (seconds), links it with the game's code and runs that for at most a minute. No window opens yet. The result is
+It builds the runtime (seconds), links it with the game's code and runs that for at most a minute. With --window it opens a window,
+takes the keyboard and controllers, and goes on for two hours or until the window is closed. The result is
 generated/<folder>/start-report.txt: names of functions and services, addresses and counts, and what the game itself prints. Pictures of what the
 game shows are in generated/<folder>/pictures, all of them small on one sheet, sheet.png.
 """
@@ -64,9 +65,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('modules', nargs='+', metavar='folder, or name=file')
     ap.add_argument('--out', help='where run_game.py put its files, if not in generated/')
-    ap.add_argument('--seconds', type=int, default=60)
+    ap.add_argument('--seconds', type=int, help='60, or 7200 with --window')
     ap.add_argument('--romfs', help='the RomFS folder; without it, a folder romfs in or beside the game\'s')
     a, more = ap.parse_known_args()
+    window = '--window' in more
+    a.seconds = a.seconds or (7200 if window else 60)
+    if window and not any(x.startswith('--every=') for x in more):
+        more.append('--every=20')
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':
         sys.exit('This needs x86-64 Linux.')
     if len(a.modules) == 1 and os.path.isdir(a.modules[0]):
@@ -94,6 +99,13 @@ def main():
         ctypes.CDLL('libopus.so.0')
     except OSError:
         sys.exit('The sound decoder is missing. In the container: apt install -y libopus0')
+    if window:
+        try:
+            ctypes.CDLL('libSDL2-2.0.so.0')
+        except OSError:
+            sys.exit('What the window needs is missing. In the container: apt install -y libsdl2-2.0-0')
+        if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+            sys.exit('There is no display here: the container has to be made for a window, see docs/RUNNING_THE_GAME_CHECK.md, "In a window"')
     run_game.say('1/3 Building the runtime')
     host = runtime_build.build(os.path.join(out, 'runtime'))
     run_game.say('2/3 Linking it with the game (this can take a minute)')

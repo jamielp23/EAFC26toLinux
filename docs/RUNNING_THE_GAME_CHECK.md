@@ -69,7 +69,7 @@ After the check above has compiled everything:
 .venv/bin/python tests/game/start_game.py ../game
 ```
 
-This starts the translated game for at most a minute (`--seconds=180`: three). No window opens. The game is drawn all the same, and a picture is kept every
+This starts the translated game for at most a minute (`--seconds=180`: three). No window opens (see "In a window" for that). The game is drawn all the same, and a picture is kept every
 ten seconds: `generated/game/pictures/sheet.png` shows them all, small. They are pictures of the game, so they stay on your computer unless you decide to share them.
 The report is `fc26/project/generated/game/start-report.txt`. It holds names of functions, services and game files,
 addresses, counts, and what the game itself prints. After a crash it also names the operation
@@ -86,9 +86,48 @@ longer to get going, because each shader is compiled once.
 | `--draw=no` | Draws nothing, as before |
 | `--draw=checked` | Lets Vulkan's validation layer look over every step. Slower |
 | `--draw=copied` | The same, and copies the game's memory for each use instead of using it in place. Very slow |
-| `--every=2` | A picture every two seconds (at most 60) |
+| `--every=2` | A picture every two seconds (at most 150) |
 | `--press=40:A,60+20:PLUS` | Presses A after 40 seconds, and + after 60 seconds and then every 20. A picture follows two seconds after each. Also B, X, Y, L, R, ZL, ZR, MINUS, UP, DOWN, LEFT, RIGHT, LSTICK, RSTICK |
 | `--look=960,540+100,50` | For those places of the picture (1920 by 1080, from the upper left): which draws change them in the frame after each picture, with which colours, shader and textures. `[pixel]` lines in the report |
+
+## 6. In a window
+
+A container is given the screen when it is made, so this needs another one beside the old. What was built is in the folder `fc26` and is used again.
+Connect a controller first, if you want to use one: the container only knows those that are there when it is made. In Desktop Mode, in Konsole:
+
+```bash
+cp "$XAUTHORITY" "$HOME/fc26/xauth"
+```
+
+```bash
+podman run -it --name fc26-play --hostname "$(uname -n)" --device /dev/dri --device /dev/input -e DISPLAY -e XAUTHORITY=/work/xauth -v /tmp/.X11-unix:/tmp/.X11-unix -v "$HOME/fc26:/work" -w /work/project docker.io/library/ubuntu:24.04 bash
+```
+
+Inside the container, once:
+
+```bash
+apt update && apt install -y git clang lld python3-venv glslang-tools spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers libopus0 libsdl2-2.0-0
+```
+
+Then:
+
+```bash
+.venv/bin/python tests/game/start_game.py ../game --window
+```
+
+It goes on until the window is closed, at most two hours, and then writes the report and the pictures as before. There is no sound yet. After the PC was
+started anew, copy `xauth` again (the first command) before `podman start -ai fc26-play`.
+
+| Console | Keyboard | | Console | Keyboard |
+|---|---|---|---|---|
+| A | Return, or L | | Left stick | W A S D |
+| B | Backspace, Escape, or K | | Right stick | 8 4 2 6 of the number pad |
+| X | I | | Directions | Arrows |
+| Y | J | | Left, right stick pressed | F, G |
+| L, R | Q, E | | + | P |
+| ZL, ZR | 1, 3 | | - | M |
+
+F11 fills the screen. A controller's buttons count by their letters: A is A, also where an Xbox controller has them the other way round.
 
 ## Later
 

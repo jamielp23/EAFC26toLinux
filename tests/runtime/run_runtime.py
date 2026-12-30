@@ -24,6 +24,7 @@ import find_fault  # noqa: E402
 import generate  # noqa: E402
 import run_game  # noqa: E402
 import runtime_build  # noqa: E402
+import window_check  # noqa: E402
 from elf2nso import convert, to_nro  # noqa: E402
 
 MODULES = [('main', 'guest_main'), ('sdk', 'guest_sdk'), ('plugin', 'guest_plugin')]
@@ -147,7 +148,7 @@ def main():
         print(f'ok: {what}' + (f', {len(results)} times' if times else ''))
         return r
     r = run('checks from the guest\'s side', ['--press=0.1:A,900+10:PLUS'], 0, r'A went down: 1\n', r'\[pad\] at 0 s: A\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'ExitProcess', r'the game cannot open missing:/file: 2002-0001\n', r'command 8 failed for a path that cannot be used: 2002-6002\n',
-            r'command draw: 200\n', r'3 command lists run, 12 frames shown \(nothing is drawn\)', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 3 different ones, 2 translated', r'places in c2 for comp SUST: 1c\n', r'places used for textures, by stage: 0 5 0 0 0 0\n', r'places used for images, by stage: 0 0 0 0 0 1\n', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'unknown instruction dc380', r'geom: 1 different ones, 0 translated',
+            r'command draw: 200\n', r'3 command lists run, 12 frames shown \(nothing is drawn\)', r'frag: 2 different ones, 1 translated', r'code begins 0x100 bytes in\n', r'comp: 3 different ones, 2 translated', r'places in c2 for comp SUST: 1c\n', r'places used for textures, by stage: 0 5 0 0 0 0\n', r'places used for images, by stage: 0 0 0 0 0 1\n', r'named by a register:  SUST \(c2\[\]\|c3\[\]\) x1\n', r'TLD of a kind not handled \(dimension 0, array 0, offsets 0, samples 1\)', r'geom: 1 different ones, 0 translated',
             r'not translated, 1 times: cset\n', r'1 virtual memory pools, 2 pieces given memory, 1 without', r'another format: 37as56x1 37as57x1 37as58x1 37as59x1 37as60x1\n', times=10)
     if r:
         print('   ', re.search(r'guest checks: \d+', r.stderr).group())
@@ -217,6 +218,9 @@ def main():
             if data[:13] != b'P6\n64 32\n255\n' or data[13:16] != b'\xff\0\0' or data[-3:] != b'\0\0\xff':
                 bad += 1
                 print('FAILED: the picture', data[:20], data[-3:])
+    wrong = window_check.check([program, '--title=0x1234', '--resource=0x600000', '--stack=0x20000', '--romfs=' + romfs, '--saves=' + saves, '--shaders=' + shaders, '--test=21', '--draw=checked', '--seconds=100', *files])
+    bad += bool(wrong)
+    print(f'FAILED: the window: {wrong}' if wrong else 'ok: a window with a keyboard')
     run('an object that is too small', ['--test=11'], 3, r'\[end\] nvnMultisampleStateSetDefaults wrote over the frame of its caller, ')
     run('a program that hangs', ['--test=3', '--seconds=2'], 4, r'\[end\] still running after 2 seconds', r'\[threads\] thread \d+ .*WaitSynchronization')
     run('a loop without system calls', ['--test=7', '--seconds=2'], 4, r'main thread, look 3:\n(\[fatal\]   in .*\n)*\[fatal\]   in main\+0x\w+ \(nnMain', r'\[busy\] thread \d+: \d{2,} main\+0x\w+ \(nnMain', r'\[messages\] fsp-srv command \d+: \d+, the last at 0 s -> ', r'\[end\] still running after 2 seconds')

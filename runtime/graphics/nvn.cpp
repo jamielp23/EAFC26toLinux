@@ -452,6 +452,7 @@ void backend_present(NvnTexture *t) {  // waits for the display's next turn: 60 
     static uint64_t next = 0;
     std::unique_lock l(lock);
     keep_picture(t, plat_now_ns());
+    vulkan_show(t);
     const uint64_t now = plat_now_ns();
     next = std::max(next + kFrame * uint64_t(std::clamp(g_interval.load(), 0, 4)), now);
     const timespec until = {time_t(next / 1000000000), long(next % 1000000000)};

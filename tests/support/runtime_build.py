@@ -9,7 +9,7 @@ LAS = os.path.join(ROOT, 'reference', 'LASRecomp', 'runtime')
 OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core/system.cpp', 'core/tls.cpp', 'core/host.cpp', 'core/start.cpp',
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
        'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/opus.cpp', 'services/controller.cpp',
-       'services/applets.cpp', 'services/accounts.cpp', 'core/watch.cpp',
+       'services/applets.cpp', 'services/accounts.cpp', 'core/watch.cpp', 'core/window.cpp',
        'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/vulkan.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
     [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]

@@ -16,7 +16,7 @@ extern "C" {
 namespace nx {
 struct VulkanOptions {
     bool draw = true, software = false;  // software: also with a driver that runs on the processor
-    bool import = true, validate = false;
+    bool import = true, validate = false, window = false;
     std::string folder = "/tmp/nx-shaders";  // compiled shaders
 };
 void vulkan_options(const VulkanOptions &o);  // before the first use
@@ -34,6 +34,7 @@ void vulkan_later(std::function<void()> f);
 void vulkan_end();
 
 bool vulkan_picture(NvnTexture *t, std::vector<uint8_t> &rgb);  // what a texture shows, three bytes for each place
+void vulkan_show(NvnTexture *t);  // in the window, if there is one
 void vulkan_look_at(float x, float y);  // a place of a picture of 1920 by 1080: the report says which draws change it, in the frames where that is on
 void vulkan_look(bool on);
 void vulkan_report();

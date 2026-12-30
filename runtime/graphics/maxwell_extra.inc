@@ -147,6 +147,40 @@ static void x_texture(Ctx *c, uint64_t w, bool gather) {
     sp(&c->body, "    }\n");
 }
 
+// TLD: one texel by whole numbers, without a sampler. The texture's number is at a place in c2 (what the bits 36 to 48 name, in words) or, with
+// .B, in a register. Unlike the instruction's short form (TLDS), the game uses it for textures that are bound apart from samplers.
+static void x_fetch(Ctx *c, uint64_t w) {
+    const bool named = bits(w, 56, 1), array = bits(w, 28, 1), level = bits(w, 55, 1);
+    const int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), target = (int)bits(w, 29, 2);
+    int more = (int)bits(w, 20, 8);
+    if (target == 3 || (target == 2 && array) || bits(w, 35, 1) || bits(w, 50, 1)) {
+        fail(c, "TLD of a kind not handled (dimension %d, array %d, offsets %d, samples %d)", target, array, (int)bits(w, 35, 1), (int)bits(w, 50, 1));
+        return;
+    }
+    static const uint8_t types[3][2] = {{TEXTYPE_1D, TEXTYPE_1D_ARRAY}, {TEXTYPE_2D, TEXTYPE_2D_ARRAY}, {TEXTYPE_3D, TEXTYPE_3D}};
+    const int type = types[target][array], n = target + 1, first = a == RZ ? RZ : a + array;
+    char number[256], at[160], lod[40] = "0", last[24] = "";
+    if (named) { snprintf(number, sizeof number, "%s", R(more)); more = more == RZ ? RZ : more + 1; }
+    else cbuf_ref(c, 2, bits(w, 36, 13) * 4, NULL, number);
+    if (level) snprintf(lod, sizeof lod, "int(%s)", R(more));
+    if (array) snprintf(last, sizeof last, ", int(%s & 0xFFFFu)", R(a));
+    const char *const x = R(first), *const y = R(first == RZ ? RZ : first + 1), *const z = R(first == RZ ? RZ : first + 2);
+    if (n == 1) snprintf(at, sizeof at, array ? "ivec2(int(%s)%s)" : "int(%s)%s", x, last);
+    else if (n == 2) snprintf(at, sizeof at, "ivec%d(int(%s), int(%s)%s)", 2 + array, x, y, last);
+    else snprintf(at, sizeof at, "ivec3(int(%s), int(%s), int(%s))", x, y, z);
+    c->x_float |= 1u << type, c->x_whole |= 1u << type;
+    sp(&c->body, "    { uint h = %s; uvec4 q;\n", number);
+    if (type == TEXTYPE_1D) {  // (a buffer is a texture with one dimension, too)
+        c->x_float |= 1u << TEXTYPE_BUFFER, c->x_whole |= 1u << TEXTYPE_BUFFER;
+        sp(&c->body, "      if ((h & 0x40000u) != 0u) q = (h & 0x80000u) == 0u ? floatBitsToUint(texelFetch(xt%d[nonuniformEXT(h & 0x3FFFFu)], %s)) : texelFetch(xu%d[nonuniformEXT(h & 0x3FFFFu)], %s);\n      else",
+           TEXTYPE_BUFFER, at, TEXTYPE_BUFFER, at);
+    }
+    sp(&c->body, "      q = (h & 0x80000u) == 0u ? floatBitsToUint(texelFetch(xt%d[nonuniformEXT(h & 0x3FFFFu)], %s, %s)) : texelFetch(xu%d[nonuniformEXT(h & 0x3FFFFu)], %s, %s);\n",
+       type, at, lod, type, at, lod);
+    x_results(c, d, (uint32_t)bits(w, 31, 4));
+    sp(&c->body, "    }\n");
+}
+
 // LDG, STG: memory by address
 static void x_memory(Ctx *c, uint64_t w) {
     const int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), size = (int)bits(w, 48, 3);
@@ -187,6 +221,8 @@ static bool x_instruction(Ctx *c, uint64_t w) {
     char at[100];
     if ((op & 0xFFF8) == 0xDEB8 || (op & 0xFFF8) == 0xDEF8) {
         x_texture(c, w, (op & 0xFFF8) == 0xDEF8);
+    } else if ((op & 0xFE78) == 0xDC38) {
+        x_fetch(c, w);
     } else if ((op & 0xFFC8) == 0xEB00) {  // SULD, SUST with a number from a register
         const int dim = (int)bits(w, 33, 3);
         const bool raw = bits(w, 52, 1), store = bits(w, 53, 1);

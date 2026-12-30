@@ -114,6 +114,30 @@ def program():
     s.gather(8, 0, 4, D2)
     s.out('TLD4.B of whole numbers', 8, *around(lambda x, y: 0x80000000 + y * 10 + x))
 
+    # One texel by whole numbers: the texture named by its place in c2, and by a register
+    def fetch(d, at, texture, dimension, mask=15, level=None):
+        if texture not in s.numbers:
+            s.numbers.append(texture)
+        if level is not None:
+            s.let(5, level)
+        s.op(0xDC38, (0, d), (8, at), (20, 255 if level is None else 5), (28, dimension), (31, mask), (36, s.numbers.index(texture)), (55, level is not None))
+    s.let(0, 3), s.let(1, 6)
+    fetch(8, 0, TEXTURE(0), D2)
+    s.out('TLD', 8, *texel(3, 6))
+    fetch(8, 0, TEXTURE(0), D2, mask=0b101)
+    s.out('TLD with a mask', 8, texel(3, 6)[0], texel(3, 6)[2])
+    s.let(1, 2)
+    fetch(8, 0, TEXTURE(0), D2, level=1)
+    s.out('TLD.LL', 8, *texel(3, 2, level=1))
+    fetch(8, 0, TEXTURE(3, True), D2)
+    s.out('TLD of whole numbers', 8, 0x80000000 + 23)
+    s.let(16, 2), s.let(17, 1), s.let(18, 3)
+    fetch(8, 16, TEXTURE(1), D2_ARRAY)
+    s.out('TLD array', 8, *texel(1, 3, 2))
+    s.number(4, TEXTURE(0)), s.let(5, 1)
+    s.op(0xDD38, (0, 8), (8, 0), (20, 4), (28, D2), (31, 15), (55, 1))
+    s.out('TLD.B.LL', 8, *texel(3, 2, level=1))
+
     # Images
     load = lambda d, at, h, dim, *f: s.op(0xEB00, (0, d), (8, at), (33, dim), (39, h), *f)  # noqa: E731
     store = lambda d, at, h, dim, *f: s.op(0xEB20, (0, d), (8, at), (33, dim), (39, h), *f)  # noqa: E731

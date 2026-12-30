@@ -82,6 +82,8 @@ static void inputs(void) {
     CMD(BindBlendState, &blend), CMD(BindDepthStencilState, &depth_state), CMD(BindColorState, &colour_state), CMD(BindChannelMaskState, &mask_state), CMD(BindPolygonState, &polygon);
 }
 
+static int in_window;
+static void *shown_window;
 static void drawing(void) {
     static Object builder, plain, both, separate, combined, compute, sampler[2], canvas, second, deep, depth, stencil, small, tiny, rows, block, large, whole, window, layer, shown;
     nvn_find = nvnBootstrapLoader("nvnDeviceGetProcAddress");
@@ -267,5 +269,6 @@ static void drawing(void) {
     CHECK(NVN(WindowInitialize, &window, &builder) == 1);
     record(), inputs(), target(&canvas, 0, 0), area(64, 32), clear(0, 0, 1, 1), CMD(BindProgram, &plain, 0x1Fu), CMD(DrawArrays, 4, red, 6), run();
     NVN(QueuePresentTexture, &draw_queue, &window, 0);
+    if (in_window) { shown_window = &window; return; }
     NVN(TextureFinalize, &small), NVN(MemoryPoolFinalize, &far);
 }
