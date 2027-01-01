@@ -1,5 +1,6 @@
 # Notes for agents
 
+- On the PC that has the game: read `docs/HANDOFF.md`.
 - Read `docs/FC26_FEASIBILITY_REPORT.md` and `docs/ROADMAP.md` first. The go / no-go gates are
   passed; the main menu is reached, and milestone 7 (into a match) is next.
 - Never commit game files, extracted data or generated game code. They live in `source_games/`, `extracted/`,
