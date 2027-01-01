@@ -15,7 +15,14 @@ enum {
 static const char *const x_kinds[8] = {"1D", "2D", "3D", "Cube", "2DArray", "CubeArray", "1DArray", "Buffer"};
 static const char *const x_dims[6] = {"1D", "Buffer", "1DArray", "2D", "2DArray", "3D"};
 
+static bool x_zero_wins(Ctx *c, uint64_t marked) {
+    if (!c->glsl || !marked) return false;
+    return c->x_zero = true;
+}
 static void x_declare(Ctx *c, Str *s) {
+    if (c->x_zero)
+        sp(s, "float x_mulz(float a, float b) { return a == 0.0f || b == 0.0f ? 0.0f : a * b; }\n"
+              "float x_fmaz(float a, float b, float d) { return a == 0.0f || b == 0.0f ? 0.0f + d : fma(a, b, d); }\n");
     for (int i = 0; i < 8; i++) {
         if (c->x_float >> i & 1) sp(s, "layout(set = 3, binding = %d) uniform texture%s xt%d[];\n", X_FLOAT + i, x_kinds[i], i);
         if (c->x_whole >> i & 1) sp(s, "layout(set = 3, binding = %d) uniform utexture%s xu%d[];\n", X_WHOLE + i, x_kinds[i], i);

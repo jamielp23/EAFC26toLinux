@@ -85,7 +85,7 @@ static void inputs(void) {
 static int in_window;
 static void *shown_window;
 static void drawing(void) {
-    static Object builder, plain, both, separate, combined, compute, sampler[2], canvas, second, deep, depth, stencil, small, tiny, rows, block, large, whole, window, layer, shown;
+    static Object builder, broken, broken_compute, odd, one, plain, both, separate, combined, compute, sampler[2], canvas, second, deep, depth, stencil, small, tiny, rows, block, large, whole, window, layer, shown;
     nvn_find = nvnBootstrapLoader("nvnDeviceGetProcAddress");
     NVN(DeviceBuilderSetDefaults, &builder);
     CHECK(NVN(DeviceInitialize, &device, &builder) == 1);
@@ -105,7 +105,10 @@ static void drawing(void) {
     PROGRAM(&separate, 0x2000, vertex_code, separate_code);
     second_size = sizeof combined_code;
     PROGRAM(&combined, 0x3000, vertex_code, combined_code);
+    second_size = sizeof broken_code;
+    PROGRAM(&broken, 0x5000, vertex_code, broken_code);
     program_of(&compute, 1, (const u32 *const[]){compute_code}, (const u64[]){sizeof compute_code}, 0x4000);
+    program_of(&broken_compute, 1, (const u32 *const[]){broken_compute_code}, (const u64[]){sizeof broken_compute_code}, 0x6000);
     CHECK(NVN(TexturePoolInitialize, &names, &draw_pool, (u64)POOLS, 1024) == 1 && NVN(SamplerPoolInitialize, &samplers, &draw_pool, (u64)POOLS + 0x10000, 1024) == 1);
     for (int i = 0; i < 2; i++) {  // 0 as it is, 1 smooth
         NVN(SamplerBuilderSetDevice, &builder, &device), NVN(SamplerBuilderSetDefaults, &builder), NVN(SamplerBuilderSetWrapMode, &builder, 0, 0, 0);
@@ -291,7 +294,17 @@ static void drawing(void) {
     record(), inputs(), target(&canvas, 0, &depth), area(64, 32), clear(0, 0, 1, 1), clear_depth(1, 0), CMD(BindProgram, &plain, 0x1Fu), CMD(DrawArrays, 4, red, 6);
     CMD(CopyTextureToTexture, &canvas, 0ull, (const int[6]){0, 0, 0, 64, 32, 1}, &second, 0ull, (const int[6]){0, 0, 0, 64, 32, 1}, 0);
     CMD(BindStorageBuffer, 5, 0, there, 256ull), CMD(BindStorageBuffer, 5, 1, there + 0x100, 256ull), CMD(BindUniformBuffer, 5, 0, room + DATA + 0x80, 0x40ull);
-    CMD(BindImage, 5, 0, NVN(DeviceGetImageHandle, &device, 300)), CMD(BindProgram, &compute, 0x20u), CMD(DispatchCompute, 3, 1, 1), run();
-    NVN(QueuePresentTexture, &draw_queue, &window, 0), NVN(QueuePresentTexture, &draw_queue, &window, 0);
+    CMD(BindImage, 5, 0, NVN(DeviceGetImageHandle, &device, 300)), CMD(BindProgram, &compute, 0x20u), CMD(DispatchCompute, 3, 1, 1);
+    // and a pass that leaves what is not a number, in this frame and in the ones after it, in which its shader is followed step by step
+    picture(&odd, 0x29, 64, 32, 1, 0, 0), picture(&one, 0x29, 1, 1, 1, 0, 0);
+    NVN(TexturePoolRegisterImage, &names, 301, &one, 0ull);
+    for (int i = 0; i < 2; i++) scale[0x140 / 4 + i] = 2;
+    CMD(BindImage, 5, 0, NVN(DeviceGetImageHandle, &device, 301)), CMD(BindProgram, &broken_compute, 0x20u);
+    for (int i = 0; i < 3; i++) CMD(BindUniformBuffer, 5, 0, room + DATA + (i < 2 ? 0x100 : 0), 0x80ull), CMD(DispatchCompute, 1, 1, 1);  // (a number twice)
+    for (int i = 0; i < 5; i++) {
+        if (i) record(), inputs();
+        CMD(BindUniformBuffer, 1, 0, room + DATA, 0x100ull), target(&odd, 0, 0), area(64, 32), CMD(BindProgram, &broken, 0x1Fu), CMD(DrawArrays, 4, all_green, 6), run();
+        NVN(QueuePresentTexture, &draw_queue, &window, 0);
+    }
     NVN(TextureFinalize, &small), NVN(MemoryPoolFinalize, &far), NVN(MemoryPoolFinalize, &apart);
 }

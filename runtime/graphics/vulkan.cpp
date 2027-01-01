@@ -2,6 +2,7 @@
 //
 // What the numbers in NVN's state objects mean, the view conversions and the pairs of formats follow LASRecomp's renderer
 // (reference/LASRecomp/runtime/nvn/vulkan, MIT); the code is new and knows no particular game.
+#include "trace.hpp"
 #include "vulkan.hpp"
 
 #include <sys/resource.h>
@@ -20,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -1085,6 +1087,8 @@ std::vector<uint64_t> g_story_reads;             // since the last step
 std::vector<std::pair<NvnTexture *, std::pair<NvnTextureView, bool>>> g_story_writes;
 std::map<std::string, uint32_t> g_story_shaders;  // of the pass: how often
 std::string g_story_state;                       // of its last draw
+std::vector<std::string> g_story_makers;         // the shaders that made what story_result looks at
+std::map<size_t, std::pair<bool, std::vector<std::string>>> g_story_bad;  // by line: results that are no numbers (true) or black, and their shaders
 uint64_t g_story_vertices, g_story_draws;
 VkImage g_tile_image;
 VkQueryPool g_story_numbers, g_story_samples;
@@ -1170,7 +1174,7 @@ void story_result(const std::string &how, NvnTexture *t, const NvnTextureView *v
         vkCmdCopyImageToBuffer(g_cb, m.image, kLayout, s.buffer, uint32_t(c.size()), c.data());
     }
     barrier();
-    g_later.push_back([=, narrow = !colour && !wide && !d24] {
+    g_later.push_back([=, makers = colour ? g_story_makers : std::vector<std::string>{}, narrow = !colour && !wide && !d24] {
         if (tile >= g_tiles.size() || line >= g_story_lines.size()) return;
         Tile &to = g_tiles[tile];
         to.made = true, to.at.assign(kTileW * kTileH * 4, 1);
@@ -1201,6 +1205,7 @@ void story_result(const std::string &how, NvnTexture *t, const NvnTextureView *v
         }
         all += ", black " + std::to_string(none * 100 / places) + "%" + (odd ? ", not numbers " + std::to_string(odd * 100 / places) + "%" : "");
         g_story_lines[line] += all;
+        if (!makers.empty() && (odd * 2 > places || none * 100 > places * 99)) g_story_bad[line] = {odd * 2 > places, makers};
     });
 }
 void story_begins() {  // a pass: its draws are counted
@@ -1235,7 +1240,8 @@ void story_pass() {  // it has ended
     std::sort(most.rbegin(), most.rend());
     for (size_t i = 0; i < most.size() && i < 4; i++) s += (i ? ", " : "; ") + most[i].second + " x" + std::to_string(most[i].first);
     story_step(s);
-    g_story_writes.clear();
+    g_story_writes.clear(), g_story_makers.clear();
+    for (const auto &[n, f] : most) if (const size_t to = f.find(' '); to != std::string::npos && g_story_makers.size() < 5) g_story_makers.push_back(f.substr(to + 1));
     const Targets now = st.targets;
     for (int i = 0; i < now.n; i++) story_result("  colour " + std::to_string(i), now.colour[i], now.has_view[i] ? &now.views[i] : nullptr);
     story_result("  depth", now.depth, now.has_depth_view ? &now.depth_view : nullptr);
@@ -1243,7 +1249,7 @@ void story_pass() {  // it has ended
 void story_computed(uint32_t x, uint32_t y, uint32_t z) {
     story_step("computation " + g_last_shader + ", groups " + std::to_string(x) + "x" + std::to_string(y) + "x" + std::to_string(z) + story_read());
     const auto writes = std::move(g_story_writes);
-    g_story_writes.clear();
+    g_story_writes.clear(), g_story_makers = {g_last_shader};
     for (const auto &[t, v] : writes) story_result("  image", t, v.second ? &v.first : nullptr);
 }
 
@@ -1483,6 +1489,130 @@ VkPipeline pipeline(const Key &k, VkShaderModule vertex, VkShaderModule fragment
     return it->second;
 }
 
+// ---- following bad values back (trace.hpp): after a story, the shaders whose results were no numbers or black run once more with every step written down
+struct Traced { TracePlan plan; VkShaderModule module = {}; uint64_t text = 0; uint32_t place = 0; std::map<std::string, VkPipeline> pipelines; std::string sees; bool tried = false; };
+constexpr uint32_t kTraced = 12;
+std::map<std::string, Traced> g_traced;      // by the shader's name
+std::vector<std::string> g_traced_order;
+std::set<std::string> g_traced_before;
+Buffer g_trace_memory;
+bool g_tracing = false;
+unsigned g_trace_frames;
+
+void follow_it(Traced &t, const Shader &s, int stage, uint64_t memory) {
+    t.tried = true, t.text = s.text;
+    t.plan = traced(s.info->msl, stage == STAGE_COMPUTE, memory);
+    uint64_t text = 0xcbf29ce484222325;
+    for (const char c : t.plan.text) text = (text ^ uint8_t(c)) * 0x100000001b3;
+    const char *const kind = stage == STAGE_COMPUTE ? "comp" : "frag";
+    const unsigned compiled = g_compiled;
+    const std::vector<uint32_t> words = t.plan.text.empty() ? std::vector<uint32_t>{} : spirv(t.plan.text, text, kind);
+    g_compiled = compiled;
+    if (words.empty()) note("a shader that cannot be followed: " + s.name);
+    std::remove(spirv_file(text, kind).c_str());  // (it has an address of this run in it)
+    const VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, words.size() * 4, words.data()};
+    if (!words.empty() && vkCreateShaderModule(g_device, &i, nullptr, &t.module) != VK_SUCCESS) t.module = {};
+}
+std::string constants_seen(const Shader &s, int stage) {
+    std::string all;
+    for (uint32_t k = 3; k < 17; k++)
+        if (s.info->cbuf_mask >> k & 1) all += " c" + std::to_string(k) + " " + hex(st.uniform[stage][k - 3].size) + " bytes at " + hex(st.uniform[stage][k - 3].at) + ",";
+    return all.empty() ? " no constants of the game" : all;
+}
+std::string texture_seen(uint32_t number) {
+    const NvnTexEntry *e = texture_entry(number & 0x3FFFF);
+    if (!e) return "number " + hex(number);
+    const NvnTexture &t = *e->tex;
+    return "t" + std::to_string(t.debug_id) + " (" + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + hex(t.format) + (t.target != 10 && image_of(e->tex)->drawn ? ", drawn" : "") + ")";
+}
+Traced *traced_of(const Shader &s, int stage) {
+    if (!g_tracing) return nullptr;
+    const auto it = g_traced.find(s.name);
+    if (it == g_traced.end()) return nullptr;
+    Traced &t = it->second;
+    if (!t.tried) follow_it(t, s, stage, g_trace_memory.address + uint64_t(t.place) * kTraceWords * 4), t.sees = constants_seen(s, stage);
+    return t.module && t.text == s.text ? &t : nullptr;  // (the same code for other targets is another shader)
+}
+VkPipeline traced_pipeline(Traced &t, const Key &k, VkShaderModule vertex, VkShaderModule fragment) {
+    const auto [it, first] = t.pipelines.try_emplace(std::string(reinterpret_cast<const char *>(&k), sizeof k));
+    if (first) it->second = build(k, vertex, fragment);
+    return it->second;
+}
+void trace_begins() {  // (the story's results are in)
+    for (const bool odd : {true, false})
+        for (const auto &[line, what] : g_story_bad)
+            for (const std::string &name : what.second)
+                if (what.first == odd && g_traced_order.size() < kTraced && g_traced_before.insert(name).second) g_traced[name].place = uint32_t(g_traced_order.size()), g_traced_order.push_back(name);
+    g_story_bad.clear();
+    if (g_traced.empty()) return;
+    if (!g_trace_memory.buffer && !make(g_trace_memory, uint64_t(kTraced) * kTraceWords * 4, nullptr)) { g_traced.clear(), g_traced_order.clear(); return; }
+    std::memset(g_trace_memory.host, 0, g_trace_memory.size);
+    g_tracing = true, g_trace_frames = 0;
+}
+void trace_ends() {
+    flush();
+    g_tracing = false;
+    for (const std::string &name : g_traced_order) {
+        Traced &t = g_traced[name];
+        if (!t.module) LOG("[trace] %s: %s\n", name.c_str(), t.tried ? "cannot be followed" : "did not run again");
+        else {
+            LOG("[trace] %s; sees%s\n", name.c_str(), t.sees.c_str());
+            for (const std::string &s : explain(t.plan, reinterpret_cast<const uint32_t *>(g_trace_memory.host) + uint64_t(t.place) * kTraceWords, texture_seen)) LOG("[trace]   %.600s\n", s.c_str());
+        }
+        for (const auto &[_, p] : t.pipelines) if (p) vkDestroyPipeline(g_device, p, nullptr);
+        if (t.module) vkDestroyShaderModule(g_device, t.module, nullptr);
+    }
+    g_traced.clear(), g_traced_order.clear();
+}
+
+// Textures of a few texels (the scene's brightness and such) often go on from their own last value: once broken, they stay it, and a later look
+// shows no cause. So computations that write to such are followed from the start on, until the first time that they give what is not a number.
+constexpr uint32_t kWatched = 10;
+struct Watched { Traced t; uint64_t runs = 0; bool done = false; };
+std::map<std::string, Watched> g_watched;
+Buffer g_watch_memory;
+bool g_watching = false;
+
+Watched *watched_of(const Shader &s) {
+    if (!g_watching || g_tracing) return nullptr;
+    auto it = g_watched.find(s.name);
+    if (it == g_watched.end()) {
+        if (g_watched.size() >= kWatched) return nullptr;
+        bool tiny = false;
+        for (const uint64_t h : st.image[5]) if (const NvnTexEntry *e = h ? texture_entry(h) : nullptr) tiny |= e->tex->target != 10 && uint64_t(e->tex->width) * e->tex->height * std::max(e->tex->depth, 1u) <= 16;
+        if (!tiny) return nullptr;
+        if (!g_watch_memory.buffer && !make(g_watch_memory, uint64_t(kWatched) * kTraceWords * 4, nullptr)) { g_watching = false; return nullptr; }
+        it = g_watched.try_emplace(s.name).first;
+        it->second.t.place = uint32_t(g_watched.size() - 1);
+        follow_it(it->second.t, s, STAGE_COMPUTE, g_watch_memory.address + uint64_t(it->second.t.place) * kTraceWords * 4);
+    }
+    Watched &w = it->second;
+    return !w.done && w.t.module && w.t.text == s.text ? &w : nullptr;
+}
+constexpr uint64_t kWatchBytes = (kTraceHead + 1 + 2 * kTraceSteps) * 4;  // (the first of the runs written down)
+void watch_begins(const Watched &w) {
+    barrier();
+    vkCmdFillBuffer(g_cb, g_watch_memory.buffer, uint64_t(w.t.place) * kTraceWords * 4, (kTraceHead + 1) * 4, 0);
+}
+void watch_ends(Watched &w, const Shader &s) {
+    const Span to = transient(kWatchBytes);
+    if (!to.host) return;
+    barrier();
+    const VkBufferCopy c{uint64_t(w.t.place) * kTraceWords * 4, to.offset, kWatchBytes};
+    vkCmdCopyBuffer(g_cb, g_watch_memory.buffer, to.buffer, 1, &c);
+    g_later.push_back([&w, name = s.name, sees = constants_seen(s, STAGE_COMPUTE), host = to.host] {
+        if (w.done) return;
+        w.runs++;
+        const auto *from = reinterpret_cast<const uint32_t *>(host);
+        if (!gives_no_number(w.t.plan, from)) return;
+        w.done = true;
+        std::vector<uint32_t> words(kTraceWords);
+        std::memcpy(words.data(), from, kWatchBytes);
+        LOG("[trace] %s gives no number for the first time, at its computation %llu, in frame %llu; sees%s\n", name.c_str(), (unsigned long long)w.runs, (unsigned long long)frames_shown() + 1, sees.c_str());
+        for (const std::string &line : explain(w.t.plan, words.data(), texture_seen)) LOG("[trace]   %.600s\n", line.c_str());
+    });
+}
+
 // ---- drawing
 struct Draw { uint32_t mode, count, first, instances, base_instance; bool indexed; uint32_t type; uint64_t indices; int32_t base; };
 void draw(const Draw &d) {
@@ -1578,7 +1708,8 @@ void draw(const Draw &d) {
     }
     if (st.colour[1] && st.colour[1] != 3 && st.colour[1] != 0xC) note("logic operation " + std::to_string(st.colour[1]));
     if (st.colour[2] && st.colour[2] != 8) note("alpha test " + std::to_string(st.colour[2]));
-    const VkPipeline pipe = pipeline(k, v->module, f ? f->module : VkShaderModule{});
+    Traced *const follow = f ? traced_of(*f, STAGE_FRAGMENT) : nullptr;
+    const VkPipeline pipe = follow ? traced_pipeline(*follow, k, v->module, follow->module) : pipeline(k, v->module, f ? f->module : VkShaderModule{});
     if (!pipe) return;
     vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     bind(bv, *v, 0, VK_PIPELINE_BIND_POINT_GRAPHICS);
@@ -1639,17 +1770,21 @@ void dispatch(uint32_t x, uint32_t y, uint32_t z) {
     Key k{};
     k.vertex = s->text, k.topology = kComputation;
     std::memcpy(k.offset, local, 12);
-    const VkPipeline p = pipeline(k, s->module, {});
+    Watched *const watch = watched_of(*s);
+    Traced *const follow = watch ? &watch->t : traced_of(*s, STAGE_COMPUTE);
+    const VkPipeline p = follow ? traced_pipeline(*follow, k, follow->module, {}) : pipeline(k, s->module, {});
     if (!p) return;
     static Bound b;
     const uint32_t groups[3] = {x, y, z};
     prepare(b, *s, 5, groups);
+    if (watch) watch_begins(*watch);
     barrier();
     vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     bind(b, *s, 0, VK_PIPELINE_BIND_POINT_COMPUTE);
     vkCmdBindDescriptorSets(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_layout, 3, 1, &g_pools, 0, nullptr);
     vkCmdDispatch(g_cb, x, y, z);
     g_dispatches++;
+    if (watch) watch_ends(*watch, *s);
     if (g_story) story_computed(x, y, z);
 }
 
@@ -1775,6 +1910,7 @@ void copy_memory(uint64_t to, uint64_t from, uint64_t n) {
 }
 
 void story_copied(const TexRef &from, const TexRef &to) {
+    g_story_makers.clear();
     story_step("copy from " + story_name(reinterpret_cast<NvnTexture *>(from.tex)));
     story_result("  to", reinterpret_cast<NvnTexture *>(to.tex), to.has_view ? &to.view : nullptr);
 }
@@ -2245,11 +2381,13 @@ std::string vulkan_busy() {
     return s;
 }
 
+void vulkan_watch() { g_watching = true; }
 void vulkan_story(bool on, std::vector<uint8_t> &rgb, uint32_t &width, uint32_t &height) {
     if (!g_on) return;
     std::lock_guard l(g_lock);
+    if (!on && g_tracing && ++g_trace_frames == 3) trace_ends();
     if (on) {
-        if (g_story) return;
+        if (g_story || g_tracing) return;
         flush(), begin();
         if (!g_story_numbers && g_story_counts) {
             const VkQueryPoolCreateInfo n{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_PIPELINE_STATISTICS, kStoryQueries,
@@ -2294,6 +2432,7 @@ void vulkan_story(bool on, std::vector<uint8_t> &rgb, uint32_t &width, uint32_t 
                     rgb[((n / kRow * (kTileH + kGap) + y) * width + n % kRow * (kTileW + kGap) + x) * 3 + k] = std::isfinite(f) ? uint8_t(255 * std::sqrt(std::clamp((f - low) * scale, 0.f, 1.f))) : k == 1 ? 0 : 255;
                 }
     }
+    trace_begins();
     g_tiles.clear(), g_story_lines.clear(), g_story_textures.clear(), g_story_reads.clear(), g_story_writes.clear();
 }
 uint64_t vulkan_draws() { return g_draws; }
@@ -2305,6 +2444,7 @@ void vulkan_report() {
     if (!l) { LOG("[vulkan] busy: no figures\n"); return; }
     LOG("[vulkan] %llu draws, %llu computations, %llu passes, %llu submissions; %zu pipelines, %u shaders compiled, %u from disk, %u failed\n", (unsigned long long)g_draws, (unsigned long long)g_dispatches,
         (unsigned long long)g_passes, (unsigned long long)g_submits, g_pipelines.size(), g_compiled, g_from_disk, g_failed);
+    for (const auto &[name, w] : g_watched) LOG("[trace] %s writes to a few texels: %llu computations followed, %s\n", name.c_str(), (unsigned long long)w.runs, w.done ? "until it gave no number" : "always gave numbers");
     LOG("[vulkan] %u of the pipelines were built ahead from what earlier starts needed\n", g_ahead.used);
     LOG("[vulkan] %llu images (%llu MB), %llu read from memory (%llu MB); %zu pools in place\n", (unsigned long long)g_images,
         (unsigned long long)g_image_bytes >> 20, (unsigned long long)g_uploads, (unsigned long long)g_upload_bytes >> 20, g_guest.size());

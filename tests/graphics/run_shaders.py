@@ -204,6 +204,18 @@ def program():
         s.let(13, value)
         s.op(0xEC00, (0, 8), (8, 9), (20, 13), (28, 0), (30, 0), (52, what))
         s.out('ATOMS ' + name, 8, before)
+    # Multiplications in which 0 wins, and the same without the mark
+    for name, top, bit, more, want in (('FMUL', 0x5C68, 45, [(20, 14)], (0, 0)), ('FMUL32I', 0x1E00, 54, [(20, bits(1.5))], (0, bits(1.5) | 0x80000000)), ('FFMA', 0x5980, 54, [(20, 14), (39, 15)], (bits(0.25), bits(0.25)))):
+        s.let(13, 0), s.let(14, 0x7F800000), s.let(15, bits(0.25))
+        s.op(top, (0, 8), (8, 13), *more, (bit, 1))
+        s.let(13, 0x7FC00000 if name != 'FMUL32I' else bits(-1.0))
+        if name != 'FMUL32I':
+            s.let(14, 0)
+        s.op(top, (0, 9), (8, 13), *more, (bit, 1))
+        s.out(f'{name}.DNZ', 8, *want)
+    s.let(13, bits(3.0)), s.let(14, bits(-2.0)), s.let(15, bits(0.25))
+    s.op(0x5980, (0, 8), (8, 13), (20, 14), (39, 15), (54, 1)), s.op(0x5C68, (0, 9), (8, 13), (20, 14), (41, 6), (45, 1))
+    s.out('DNZ without a 0', 8, bits(-5.75), bits(-12.0))
     # VMNMX of whole registers: the least, the greatest, and a sum with the third
     s.let(13, 7), s.let(14, 0xFFFFFFF0), s.let(15, 5)
     for name, more, then, signed, want in (('least', 0, 5, 0, 5), ('greatest', 1, 6, 0, 0xFFFFFFF0), ('least with signs', 0, 5, 1, 0xFFFFFFF0), ('clamped', 1, 5, 1, 5), ('sum', 0, 4, 0, 12)):
@@ -351,7 +363,7 @@ def main():
     headers = os.path.join(runtime_build.LAS, 'nvn', 'maxwell')
     source = runtime_build.corrected('nvn/maxwell/translate.c', build)
     subprocess.run(['clang', '-std=gnu11', '-D_GNU_SOURCE', '-O1', '-g', '-w', '-D_FORTIFY_SOURCE=2', '-I', headers, '-c', source, '-o', at('translate.o')], check=True)
-    subprocess.run(['clang++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-missing-field-initializers', '-I', headers, os.path.join(HERE, 'shader_host.cpp'),
+    subprocess.run(['clang++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-missing-field-initializers', '-I', headers, os.path.join(HERE, 'shader_host.cpp'), os.path.join(runtime_build.ROOT, 'runtime', 'graphics', 'trace.cpp'), '-I', os.path.join(runtime_build.ROOT, 'runtime', 'graphics'),
                     at('translate.o'), '-lvulkan', '-o', at('shader_host')], check=True)
     bad = []
     for name, s, group in (('one', program(), 1), ('branches', branches(), 1), ('table', table(), 1), ('votes', votes(), 4)):
@@ -378,7 +390,13 @@ def main():
         print('\n'.join('FAILED: ' + b for b in wrong) or f'ok: {len(s.want)} results of {len(s.words)} shader instructions, on {device}')
         bad += wrong
     wrong = small_array(at)
-    print('\n'.join('FAILED: ' + b for b in wrong) or 'ok: a small local array is made bigger')
+    for name in ('one.comp', 'branches.comp', 'table.comp', 'votes.comp', 'array.frag'):  # as the runtime follows them step by step
+        new = at('traced-' + name)
+        subprocess.run([at('shader_host'), 'trace', at(name), new], check=True)
+        r = subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.3', new, '-o', new + '.spv'], capture_output=True, text=True)
+        if r.returncode or subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', new + '.spv']).returncode:
+            wrong.append('following ' + name + ': ' + r.stdout[:600])
+    print('\n'.join('FAILED: ' + b for b in wrong) or 'ok: a small local array is made bigger; five shaders with every step written down')
     sys.exit(bool(bad + wrong))
 
 

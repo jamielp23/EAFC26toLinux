@@ -4,6 +4,8 @@
 //                                                constants: 256 bytes for c2, then 256 for c3 and 256 for c1
 // Pools: textures 0 (2D, 8x8, two levels), 1 (2D array, 4x4x3), 2 (depth, 4x4), 3 (whole numbers, 4x4); images 5 (RGBA8), 6 (16-bit whole
 // numbers), 7 (a buffer), 8 (2D array), 9 (for atomics), 10 (the output); samplers 0 (nearest), 1 (compares: reference <= texel).
+#include "trace.hpp"
+
 #include <vulkan/vulkan.h>
 
 #include <cstdio>
@@ -241,6 +243,12 @@ int run(const char *spirv, const char *constants, uint32_t wide) {
 int main(int argc, char **argv) {
     need(argc >= 4, "arguments");
     if (argv[1] == std::string("run")) return run(argv[2], argv[3], argc > 4 ? std::strtoul(argv[4], nullptr, 0) : 1);
+    if (argv[1] == std::string("trace")) {  // a translated shader with the steps written down (runtime/graphics/trace.hpp)
+        const std::vector<char> text = contents(argv[2]);
+        const nx::TracePlan p = nx::traced(std::string(text.begin(), text.end()), !std::string_view(argv[2]).ends_with(".frag"), 0x100000);
+        std::ofstream(argv[3]) << p.text;
+        return p.steps.empty();
+    }
     std::vector<char> code = contents(argv[2]);
     const size_t size = code.size();
     code.resize(size + 64);

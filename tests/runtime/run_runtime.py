@@ -83,6 +83,9 @@ def main():
         shutil.rmtree(folder, ignore_errors=True)
     code = os.path.join(build, 'code')
     generate.generate(code, modules, 1, log=lambda s: None)
+    for f in os.listdir(code):  # (what an earlier run of this test found afterwards)
+        if f.startswith('more'):
+            os.remove(os.path.join(code, f))
     c = [f for f in sorted(os.listdir(code)) if f.endswith('.c')]
     objects = [os.path.join(build, f + '.o') for f in c]
     inc = [x for d in runtime_build.INCLUDE for x in ('-I', d)]
@@ -259,8 +262,12 @@ def main():
         shutil.rmtree(drawn, ignore_errors=True)
         os.makedirs(drawn)
         r = run(f'drawing, memory {way}', ['--test=20', '--draw=' + way, '--pictures=' + drawn, '--look=165,186+1700,900', '--story=1'], 0,
-                r'\[pixel\] 165,186 in 64x32 format 0x25: \w{8} -> ff0000ff, shader \w+\.frag, blend off .*, channels f\n', r'\[pixel\] 165,186 in 64x32 .* blend on 6 2 1 2 1 1, channels f\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, 2 computations', 'ExitProcess', r'fourth byte of textures by format; 25: ',
+                r'\[pixel\] 165,186 in 64x32 format 0x25: \w{8} -> ff0000ff, shader \w+\.frag, blend off .*, channels f\n', r'\[pixel\] 165,186 in 64x32 .* blend on 6 2 1 2 1 1, channels f\n', r'guest checks: [1-9]\d{2}', r'guest failures: 0\n', r'\[vulkan\] \d+ draws, [1-9]\d* computations', 'ExitProcess', r'fourth byte of textures by format; 25: ',
                 r'(?s)^((?!validation:).)*$', r'access to memory that is not bound, 4 bytes at 1200000000000', r'through an address in memory: ' + ('1611526157' if way == 'checked' else '0') + '\n',
+                r'\[frame\]   colour 0 t\d+ \(64x32 29\): .*not numbers 100%', r'\[trace\] \w+\.frag; sees c3 100 bytes at ', r'\[trace\]     gives r0 nan r1 0 r2 0\.5 r3 1\n',
+                r'\[trace\]     r0 = nan: a\+b of r7 nan, c3\[0\] 1\n\[trace\]       r7 = nan: a\*b of r5 inf, r6 0   <- begins here\n\[trace\]         r5 = inf: 1/a of r4 0   <- begins here\n\[trace\]           r4 = 0: as it is of c3\[0x40\] 0\n',
+                r'\[trace\] \w+\.comp gives no number for the first time, at its computation 3, in frame \d+; sees c3 80 bytes at \w+,\n\[trace\]   ran 8 times\n\[trace\]   run 1, \d+ steps\n\[trace\]     gives r12 nan r13 0',
+                r'\[trace\] \w+\.comp writes to a few texels: 3 computations followed, until it gave no number',
                 r'counted through an address in memory: ' + ('172' if way == 'checked' else '100') + '\n', r'\[vulkan\] \d+\.\d s for building pipelines, [1-9]\d* times',
                 *([r'\[vulkan\] [1-9]\d* pipelines of earlier starts were built ahead, in \d', r'[1-9]\d* of the pipelines were built ahead'] if way == 'copied' else []))
         name = os.path.join(drawn, 'frame-000001.ppm')

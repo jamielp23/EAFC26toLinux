@@ -29,7 +29,7 @@ std::condition_variable g_more;
 std::deque<Job> g_jobs;
 std::set<uint64_t> g_seen;
 std::string g_folder;
-struct Count { unsigned seen = 0, translated = 0, memory = 0; } g_count[6];
+struct Count { unsigned seen = 0, translated = 0, memory = 0, zero = 0; } g_count[6];
 std::map<std::string, unsigned> g_reasons;
 std::map<std::string, unsigned> g_handles;
 std::map<std::string, std::set<unsigned>> g_places;  // where the numbers of textures and images are in c2, by stage and instruction, and what is read of c0
@@ -172,7 +172,7 @@ void work() {
             if (std::sscanf(p, "cb0[%u][%u]", &row, &column) == 2) g_places["c0 for " + std::string(kStage[job.stage])].insert(row * 16 + column * 4);
         }
         Count &n = g_count[job.stage];
-        if (s && s->msl) n.translated++, n.memory += std::strstr(s->msl, "uniform XRanges") != nullptr;
+        if (s && s->msl) n.translated++, n.memory += std::strstr(s->msl, "uniform XRanges") != nullptr, n.zero += std::strstr(s->msl, "float x_mulz(") != nullptr;
         else g_reasons[why]++;
         const std::string folder = g_folder;
         l.unlock();
@@ -235,7 +235,7 @@ void shader_report() {
     if (!l.owns_lock()) l.lock();
     for (int i = 0; i < 6; i++)
         if (g_count[i].seen)
-            LOG("[shaders] %s: %u different ones, %u translated, %u of them use memory by address\n", kStage[i], g_count[i].seen, g_count[i].translated, g_count[i].memory);
+            LOG("[shaders] %s: %u different ones, %u translated, %u of them use memory by address, %u multiply so that 0 wins\n", kStage[i], g_count[i].seen, g_count[i].translated, g_count[i].memory, g_count[i].zero);
     if (!g_jobs.empty()) LOG("[shaders] %zu not looked at yet\n", g_jobs.size());
     for (const auto &[k, n] : g_switches) LOG("[shaders] branches left as one big switch, %u times: %s\n", n, k.c_str());
     std::string s;

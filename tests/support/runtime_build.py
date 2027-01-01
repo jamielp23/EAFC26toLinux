@@ -11,7 +11,7 @@ OWN = ['loader/module_loader.cpp', 'core/dispatch.cpp', 'core/memory.cpp', 'core
        'services/filesystem.cpp', 'services/romfs_image.cpp', 'services/saves.cpp',
        'services/modules.cpp', 'services/additions.cpp', 'services/network.cpp', 'services/audio.cpp', 'services/opus.cpp', 'services/controller.cpp',
        'services/applets.cpp', 'services/accounts.cpp', 'core/watch.cpp', 'core/window.cpp',
-       'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/vulkan.cpp']
+       'graphics/nvn.cpp', 'graphics/shaders.cpp', 'graphics/trace.cpp', 'graphics/vulkan.cpp']
 THEIRS = ['kernel.c', 'ipc.c'] + [f'services/{n}.c' for n in ('acc', 'am', 'misc', 'nfp', 'time', 'hid_set')] + \
     [f'nvn/{n}.c' for n in ('objects', 'cmdbuf', 'formats', 'tegra', 'maxwell/translate')]
 
@@ -86,7 +86,7 @@ CORRECTIONS = {'kernel.c': [(
         # then needs time that grows with the square of their number: 600 accesses took 10 s, with 128 words 0.1 s
         ('        if (declared > need) need = declared;', '        if (declared > need) need = declared;\n        if (need < 512) need = 512;'),
         ('    bool fail;\n    bool branchy;', '    uint32_t x_float, x_whole, x_image, x_raw, x_atomic;  // by kind of view: descriptor arrays in use\n'
-         '    bool x_sampler, x_compare, x_shared, x_vote, x_memory, x_memory_store;\n    bool fail;\n    bool branchy;'),
+         '    bool x_sampler, x_compare, x_shared, x_vote, x_memory, x_memory_store, x_zero;\n    bool fail;\n    bool branchy;'),
         ('static void emit_tex(Ctx *c, uint64_t w, bool bindless) {', '#define X_SHARED_WORDS 8192u\n#define X_BOUND 17\n#define X_BOUND_MOST 32\n#define X_RANGES 19\n#define X_RANGES_MOST 2048\n' + EXTRA + '\nstatic void emit_tex(Ctx *c, uint64_t w, bool bindless) {'),
         ('        if (bits(w, 40, 1)) fail(c, "bfe brev");\n        sprintf(t, sgn ? "bfe_s(%s, %s)" : "bfe_u(%s, %s)", R(a), bv);',
          '        char rv[80];\n        if (bits(w, 40, 1) && !c->glsl) fail(c, "bfe brev");\n        sprintf(rv, bits(w, 40, 1) ? "bitfieldReverse(%s)" : "%s", R(a));\n'
@@ -94,6 +94,11 @@ CORRECTIONS = {'kernel.c': [(
         ('    if (bindless) { fail(c, "bindless tex"); return; }', '    if (bindless) { x_texture(c, w, false); return; }'),
         ('    } else if (%s) {' % LDG, '    } else if (c->glsl && (%s)) {\n        x_memory(c, w);\n    } else if (%s) {' % (LDG, LDG)),
         ('    } else {\n        fail(c, "unknown instruction', '    } else if (!c->glsl || !x_instruction(c, w)) {\n        fail(c, "unknown instruction'),
+        # Multiplications marked DNZ: 0 times anything, even infinity or what is not a number, is 0 (Mesa's sm50.rs, OpFMul and OpFFma)
+        ('        sprintf(t, "(%s * %s%s)", F(R(a)), NA(F(B(true)), bits(w, 48, 1), false), scale[bits(w, 41, 3)]);',
+         '        sprintf(t, x_zero_wins(c, bits(w, 45, 1)) ? "(x_mulz(%s, %s)%s)" : "(%s * %s%s)", F(R(a)), NA(F(B(true)), bits(w, 48, 1), false), scale[bits(w, 41, 3)]);'),
+        ('        sprintf(t, "(%s * as_type<float>(0x%08xu))", F(R(a))', '        sprintf(t, x_zero_wins(c, bits(w, 54, 1)) ? "x_mulz(%s, as_type<float>(0x%08xu))" : "(%s * as_type<float>(0x%08xu))", F(R(a))'),
+        ('        sprintf(t, "fma(%s, %s, %s)", F(R(a)), NA(F(bv)', '        sprintf(t, x_zero_wins(c, bits(w, 54, 1)) ? "x_fmaz(%s, %s, %s)" : "fma(%s, %s, %s)", F(R(a)), NA(F(bv)'),
         ('    sp(&s, "%s", glsl_prelude + sizeof', '    x_extensions(c, &s);\n    sp(&s, "%s", glsl_prelude + sizeof'),
         ('    sp(&s, "void main() {\\n");\n    if (stage == STAGE_VERTEX) {\n        sp(&s, "  gl_Position', '    x_declare(c, &s);\n    sp(&s, "void main() {\\n");\n    if (stage == STAGE_VERTEX) {\n        sp(&s, "  gl_Position')]}
 INCLUDE = [os.path.join(ROOT, 'runtime', d) for d in ('include', 'loader', 'core')] + [LAS]

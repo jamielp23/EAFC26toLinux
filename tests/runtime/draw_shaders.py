@@ -61,6 +61,16 @@ def combined():
     return s
 
 
+def broken():  # a result that is not a number, out of a constant that is 0: 1 / c3[0x40] * c3[0x44] + c3[0]
+    s = Shader()
+    constant(s, 4, 3, 0x40)
+    s.op(0x5080, (0, 5), (8, 4), (20, 4))  # MUFU.RCP
+    constant(s, 6, 3, 0x44), s.op(0x5C68, (0, 7), (8, 5), (20, 6))  # FMUL
+    s.op(0x4C58, (0, 0), (8, 7), (20, 0), (34, 3))  # FADD
+    s.let(1, 0), s.let(2, 0x3F000000), s.let(3, 0x3F800000)
+    return s
+
+
 def compute():
     """For each i: second[i] = first[i] + uniform[0]; from 0x60 on i | 0x4000 in two bytes each, from 0x90 on the lowest byte of first[i] with its
     sign, from 0xF0 on 16 bytes as they are; image(i, group) = i / 255, 0, 1, 1. The last invocation of a group also writes where no buffer is.
@@ -93,6 +103,16 @@ def compute():
     return s
 
 
+def broken_compute():  # the same into an image of one texel
+    s = Shader()
+    constant(s, 4, 3, 0x40), constant(s, 6, 3, 0x44)
+    s.op(0x5080, (0, 5), (8, 4), (20, 4)), s.op(0x5C68, (0, 12), (8, 5), (20, 6))
+    s.let(13, 0), s.let(14, 0), s.let(15, 0x3F800000), s.let(16, 0), s.let(17, 0)
+    constant(s, 18, 2, 0x120)
+    s.op(0xEB20, (0, 12), (8, 16), (20, 15), (33, I_2D), (39, 18))
+    return s
+
+
 def blob(kind, s, targets=0):
     """As the console's shader compiler lays it out, as far as the runtime reads it."""
     out = bytearray(0x100 if kind == COMPUTE else 0x80)
@@ -108,5 +128,5 @@ def blob(kind, s, targets=0):
 
 def header():
     all_ = {'vertex': blob(VERTEX, vertex()), 'plain': blob(FRAGMENT, plain(), 0xF), 'both': blob(FRAGMENT, both(), 0xFF), 'separate': blob(FRAGMENT, separate(), 0xF),
-            'combined': blob(FRAGMENT, combined(), 0xF), 'compute': blob(COMPUTE, compute())}
+            'combined': blob(FRAGMENT, combined(), 0xF), 'broken': blob(FRAGMENT, broken(), 0xF), 'compute': blob(COMPUTE, compute()), 'broken_compute': blob(COMPUTE, broken_compute())}
     return ''.join(f'static const u32 {n}_code[] = {{{", ".join(map(hex, struct.unpack(f"<{len(b) // 4}I", b)))}}};\n' for n, b in all_.items())

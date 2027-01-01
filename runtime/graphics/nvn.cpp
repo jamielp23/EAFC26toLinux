@@ -420,7 +420,7 @@ uint64_t graphics_function(std::string_view s) {
 }
 
 void graphics_folder(const char *folder) { shader_folder(folder); }
-void graphics_pictures(const char *folder, double every) { g_pictures = folder, g_every = every; }
+void graphics_pictures(const char *folder, double every) { g_pictures = folder, g_every = every, vulkan_watch(); }
 void graphics_story(uint64_t draws) { g_story_from = draws; }
 
 void graphics_picture_after(double seconds) { g_wanted = plat_now_ns() + uint64_t(seconds * 1e9); }

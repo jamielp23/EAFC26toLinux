@@ -196,7 +196,8 @@ def main():
     fault += more_found + suspects
     fault += [x[:900] for x in lines if x.startswith('[pixel]')][:1500]
     fault += [x[:700] for x in lines if x.startswith('[frame]')][:4000]
-    lines = [x for x in lines if not x.startswith(('[pixel]', '[frame]'))]
+    fault += [x[:600] for x in lines if x.startswith('[trace]')][:6000]
+    lines = [x for x in lines if not x.startswith(('[pixel]', '[frame]', '[trace]'))]
     kept = shortened(lines)
     report = os.path.join(out, 'start-report.txt')
     fault += slow_shaders.summary(lines, out, run_game.say)

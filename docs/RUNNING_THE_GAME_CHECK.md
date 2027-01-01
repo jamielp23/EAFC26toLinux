@@ -88,7 +88,7 @@ longer to get going, because each shader is compiled once.
 | `--draw=copied` | The same, and copies the game's memory for each use instead of using it in place. Very slow |
 | `--every=2` | A picture every two seconds (at most 150) |
 | `--press=40:A,60+20:PLUS` | Presses A after 40 seconds, and + after 60 seconds and then every 20. A picture follows two seconds after each. Also B, X, Y, L, R, ZL, ZR, MINUS, UP, DOWN, LEFT, RIGHT, LSTICK, RSTICK |
-| `--story=250` | From how many draws on a frame is written down step by step, four at most (`pictures/story-*.png`, `[frame]` in the report) |
+| `--story=250` | From how many draws on a frame is written down step by step, four at most (`pictures/story-*.png`, `[frame]` in the report). Shaders that gave black or no numbers in it are then followed step by step (`[trace]`) |
 | `--look=960,540+100,50` | For those places of the picture (1920 by 1080, from the upper left): which draws change them in the frame after each picture, with which colours, shader and textures. `[pixel]` lines in the report |
 
 ## 6. In a window

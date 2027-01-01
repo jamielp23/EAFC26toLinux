@@ -113,6 +113,17 @@ Milestone 7: from the main menu into a match ("Kick Off" is the seventh entry).
   (`[frame]` in the report, `pictures/story-*.png`): what each pass, computation and copy reads, and what it leaves.
 - Confirmed: mostly 11 to 20 frames a second in the match and the scenes before it, with 1.3 to 4.5 of 10 seconds waiting for the card. The look at the threads (`[speed]`) came while the match
   loaded; it is now taken up to three times.
+- Confirmed (thirty-fourth start, 772 seconds, ended by closing the window): `main+0x5a5ab00` is found, 166 functions were added, and the match ran past minute 21.
+- Confirmed: the scene's shapes are right, its colours are not. In one frame of the match, 259 draws shade 19.9 million places and leave a right depth, but red, green and blue are
+  exactly 0 in the target that the shaders write to. So it gets lost in the shading, not on the way to the screen.
+- Confirmed: the texture of one texel that holds the scene's brightness is not a number (NaN), and it is worked out from its own last value, so it stays that. In the menu, a pass
+  that reads nothing but constants and a placeholder texture gives NaN as well.
+- Probable: both come from one bad constant or one bad calculation. Unknown: which.
+- New: a shader whose result is NaN or black is followed back to where that begins (`runtime/graphics/trace.cpp`, `[trace]` in the report): a constant, a texture, memory, or the first
+  calculation that gives NaN. Computations that write to textures of a few texels are followed from the start on, until that happens for the first time. Tested with two shaders
+  made for it.
+- New: multiplications in which 0 wins over infinity (`DNZ`) are translated as such; they were treated as plain ones, which gives NaN. Unknown: whether the game's shaders use them;
+  the report counts them.
 
 Next: start the game with `tests/game/start_game.py --window` ([RUNNING_THE_GAME_CHECK.md](RUNNING_THE_GAME_CHECK.md)). Everything it makes
 stays there, in `generated/`, which Git ignores; only `report.json` and
